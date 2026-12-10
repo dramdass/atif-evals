@@ -107,6 +107,25 @@ def _build(sub):
     p.set_defaults(run=run)
 
 
+@command("calibrate")
+def _calibrate(sub):
+    p = sub.add_parser("calibrate", help="measure scorers against labels, or correct unlabeled rates")
+    p.add_argument("log", type=Path, help="Inspect eval log")
+    p.add_argument("--split", required=True, choices=["train", "dev", "test", "all", "unlabeled"])
+    p.add_argument("--eval-dir", type=Path, default=Path("evals/atif"), help="the build output")
+
+    def run(a):
+        from . import calibrate
+        if a.split == "unlabeled":
+            for m, v in calibrate.unlabeled_rates(a.log, a.eval_dir / "calibration.json").items():
+                c = "n/a" if v["corrected"] is None else f"{v['corrected']:.3f}"
+                print(f"{m:<40} n={v['n']:<5} observed={v['observed']:.3f} corrected={c} {v['note']}")
+            return 0
+        calibrate.print_rates(calibrate.calibrate(a.log, a.eval_dir, a.split))
+        return 0
+    p.set_defaults(run=run)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="atif-evals")
     sub = ap.add_subparsers(required=True)
