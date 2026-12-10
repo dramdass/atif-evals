@@ -1,0 +1,99 @@
+"""Load ATIF trajectories and address the text inside their steps."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from harbor.models.trajectories import Step, Trajectory
+from pydantic import ValidationError
+
+
+class AtifError(Exception):
+    pass
+
+
+def load(path: Path) -> Trajectory:
+    try:
+        return Trajectory.model_validate(json.loads(Path(path).read_text()))
+    except (OSError, json.JSONDecodeError, ValidationError) as e:
+        raise AtifError(f"{path}: {e}") from e
+
+
+def traj_id(t: Trajectory, path: Path) -> str:
+    return t.trajectory_id or t.session_id or Path(path).stem
+
+
+def first_user_text(t: Trajectory) -> str | None:
+    for s in t.steps:
+        if s.source == "user":
+            return canonical(s.message)
+    return None
+
+
+def task_id(t: Trajectory, path: Path) -> str:
+    if t.extra and t.extra.get("task_id"):
+        return str(t.extra["task_id"])
+    text = first_user_text(t)
+    if text:
+        return hashlib.sha256(text.encode()).hexdigest()[:12]
+    return Path(path).stem
+
+
+def load_dir(d: Path) -> dict[str, tuple[Path, Trajectory]]:
+    out: dict[str, tuple[Path, Trajectory]] = {}
+    for p in sorted(Path(d).glob("*.json")):
+        t = load(p)
+        i = traj_id(t, p)
+        if i in out:
+            raise AtifError(f"trajectory id {i!r} appears in both {out[i][0]} and {p}")
+        out[i] = (p, t)
+    return out
+
+
+def canonical(v: Any) -> str:
+    """The text a field shows: strings as-is, anything else as canonical JSON."""
+    if isinstance(v, str):
+        return v
+    if hasattr(v, "model_dump"):
+        v = v.model_dump(mode="json", exclude_none=True)
+    return json.dumps(v, sort_keys=True, indent=2, ensure_ascii=False)
+
+
+_PART = re.compile(r"([A-Za-z_]+)(?:\[(\d+)\])?")
+
+
+def _get(obj: Any, field: str) -> Any:
+    for part in field.split("."):
+        m = _PART.fullmatch(part)
+        if not m:
+            raise KeyError(field)
+        name, idx = m.group(1), m.group(2)
+        obj = obj.get(name) if isinstance(obj, dict) else getattr(obj, name)
+        if idx is not None:
+            obj = obj[int(idx)]
+        if obj is None:
+            raise KeyError(field)
+    return obj
+
+
+def field_text(step: Step, field: str) -> str:
+    return canonical(_get(step, field))
+
+
+def string_fields(step: Step) -> list[str]:
+    """Every field path in a step that renders as reviewable text."""
+    out = []
+    if step.message is not None:
+        out.append("message")
+    if step.reasoning_content:
+        out.append("reasoning_content")
+    for i, c in enumerate(step.tool_calls or []):
+        out += [f"tool_calls[{i}].function_name", f"tool_calls[{i}].arguments"]
+    if step.observation:
+        for i, r in enumerate(step.observation.results):
+            if r.content is not None:
+                out.append(f"observation.results[{i}].content")
+    return out
