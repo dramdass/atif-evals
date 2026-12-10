@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {"type": "command", "command": "~/.claude/hooks/atif-capture.sh", "timeout": 120}
+        ]
+      }
+    ]
+  }
+}
