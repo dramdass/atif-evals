@@ -34,6 +34,27 @@ def _validate(sub):
     p.set_defaults(run=run)
 
 
+@command("convert")
+def _convert(sub):
+    from .convert import FORMATS, convert
+
+    p = sub.add_parser("convert", help="convert agent logs to ATIF")
+    p.add_argument("src", type=Path)
+    p.add_argument("--from", dest="fmt", required=True, choices=sorted(FORMATS))
+    p.add_argument("--out", type=Path, default=Path("atif"))
+    p.add_argument("--prompt", help="text, or @file, for a first user step the source lacks")
+    p.add_argument("--task-id")
+
+    def run(a):
+        prompt = a.prompt
+        if prompt and prompt.startswith("@"):
+            prompt = Path(prompt[1:]).read_text()
+        for f in convert(a.src, a.fmt, a.out, prompt=prompt, task_id=a.task_id):
+            print(f)
+        return 0
+    p.set_defaults(run=run)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="atif-evals")
     sub = ap.add_subparsers(required=True)

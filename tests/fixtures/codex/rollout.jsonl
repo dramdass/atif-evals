@@ -1,0 +1,5 @@
+{"timestamp": "2026-01-01T00:00:00Z", "type": "session_meta", "payload": {"id": "cx-sess-1", "timestamp": "2026-01-01T00:00:00Z", "cwd": "/work/demo", "originator": "codex_cli", "cli_version": "0.1.0", "model_provider": "demo"}}
+{"timestamp": "2026-01-01T00:00:01Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Tune recipe.yaml for throughput."}]}}
+{"timestamp": "2026-01-01T00:00:02Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\": [\"ls\"]}", "call_id": "call_1"}}
+{"timestamp": "2026-01-01T00:00:03Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_1", "output": "recipe.yaml"}}
+{"timestamp": "2026-01-01T00:00:04Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Raise batch to 16."}]}}
