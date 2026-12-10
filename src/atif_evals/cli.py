@@ -126,6 +126,22 @@ def _calibrate(sub):
     p.set_defaults(run=run)
 
 
+@command("breakdown")
+def _breakdown(sub):
+    p = sub.add_parser("breakdown", help="failure-mode rates per agent, with confidence intervals, from an Inspect log")
+    p.add_argument("log", type=Path)
+    p.add_argument("--eval-dir", type=Path, default=Path("evals/atif"), help="where calibration.json lives")
+    p.add_argument("--by", default="agent", help="sample metadata field to group by")
+    p.add_argument("--outcome", choices=["all", "failed", "passed"], default="all",
+                   help="only runs the verifier failed or passed")
+
+    def run(a):
+        from .breakdown import breakdown, format_rows
+        print(format_rows(breakdown(a.log, a.eval_dir / "calibration.json", by=a.by, outcome=a.outcome)))
+        return 0
+    p.set_defaults(run=run)
+
+
 @command("reward")
 def _reward(sub):
     p = sub.add_parser("reward", help="print a Harbor reward.json from an Inspect log of one trajectory")

@@ -83,17 +83,22 @@ def unlabeled_rates(log_path, calibration: Path) -> dict[str, dict]:
     out = {}
     for m, f in sorted(flags.items()):
         obs = sum(f) / len(f)
-        c = cal["modes"].get(m)
-        note = ""
-        if c is None:
-            note = "not calibrated"
-        elif c.get("hash") != hashes[m]:
-            note = "check or prompt hash differs from calibration.json"
-        elif cal.get("grader_model") != grader:
-            note = f"grader {grader} differs from calibrated {cal.get('grader_model')}"
-        corr = None if note else corrected(obs, c["tpr"], c["tnr"])
+        c, note = calibration_for(cal, m, hashes[m], grader)
+        corr = corrected(obs, c["tpr"], c["tnr"]) if c else None
         out[m] = {"n": len(f), "observed": obs, "corrected": corr, "note": note}
     return out
+
+
+def calibration_for(cal: dict, mode: str, digest: str | None, grader: str | None) -> tuple[dict | None, str]:
+    """The calibration entry for a mode if it applies to this run, else None and why not."""
+    c = cal["modes"].get(mode)
+    if c is None:
+        return None, "not calibrated"
+    if c.get("hash") != digest:
+        return None, "check or prompt hash differs from calibration.json"
+    if cal.get("grader_model") != grader:
+        return None, f"grader {grader} differs from calibrated {cal.get('grader_model')}"
+    return c, ""
 
 
 def print_rates(r: dict[str, ModeRates]) -> None:

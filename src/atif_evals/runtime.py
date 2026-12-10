@@ -119,8 +119,11 @@ def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
         out = []
         for f in files:
             t = atif.load(f)
+            harbor = (t.extra or {}).get("harbor") or {}
+            agent = harbor.get("agent") or (f"{t.agent.name}/{t.agent.model_name}" if t.agent.model_name else t.agent.name)
             out.append(Sample(id=atif.traj_id(t, f), input=atif.first_user_text(t) or "", target="",
-                              metadata={"trajectory": str(f.resolve()), "task_id": atif.task_id(t, f), "split": "unlabeled"}))
+                              metadata={"trajectory": str(f.resolve()), "task_id": atif.task_id(t, f), "split": "unlabeled",
+                                        "agent": agent, "reward": harbor.get("reward")}))
         return out
     rows = [json.loads(l) for l in (base / "dataset.jsonl").read_text().splitlines() if l.strip()]
     return [Sample(id=r["id"], input=r["input"] or "(no user message)", target=r["target"], metadata=r["metadata"])

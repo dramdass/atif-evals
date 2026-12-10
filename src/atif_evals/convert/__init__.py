@@ -7,10 +7,10 @@ from pathlib import Path
 from harbor.models.trajectories import Step, Trajectory
 
 from .. import atif
-from . import harbor_agents, inspect_log, openai_chat, otel
+from . import harbor_agents, harbor_job, inspect_log, openai_chat, otel
 
 FORMATS = {**harbor_agents.FORMATS, "openai-chat": openai_chat.convert,
-           "inspect-log": inspect_log.convert, "otel": otel.convert}
+           "inspect-log": inspect_log.convert, "otel": otel.convert, "harbor-job": harbor_job.convert}
 
 
 def _with_prompt(t: Trajectory, prompt: str) -> Trajectory:
