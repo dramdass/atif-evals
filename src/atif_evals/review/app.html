@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>atif-evals review</title>
+<style>
+:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--line:#e7e5e4;--user:#2563eb;--agent:#475569;--system:#a16207;
+  --tool:#7c3aed;--obs:#0f766e;--human:#f59e0b;--sugg:#0891b2;--fail:#dc2626}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+#top{position:sticky;top:0;z-index:20;display:flex;gap:12px;align-items:center;padding:8px 16px;background:#fff;border-bottom:1px solid var(--line)}
+#top .tabs button,.nb{border:1px solid var(--line);background:#fff;padding:4px 12px;border-radius:6px;cursor:pointer}
+#top .tabs button.on{background:var(--fg);color:#fff;border-color:var(--fg)}
+#top .nav{display:flex;gap:6px;align-items:center;margin-left:auto}
+#top select{max-width:420px}
+#stat{font-size:12px;color:var(--muted)}
+#toast{position:fixed;right:16px;bottom:16px;background:var(--fg);color:#fff;padding:8px 14px;border-radius:8px;display:none;z-index:50}
+.view{display:none}.view.on{display:block}
+#wrap{display:flex;gap:24px;max-width:1100px;margin:0 auto;padding:24px 16px 120px}
+#doc{flex:1;max-width:760px;min-width:0}
+#margin{width:260px;position:relative;flex:none}
+h1{font-size:18px;margin:0 0 6px}
+.badges{display:flex;flex-wrap:wrap;gap:6px;font-size:12px;color:var(--muted)}
+.badge{border:1px solid var(--line);border-radius:10px;padding:0 8px;background:#fff}
+#checkedfor{margin:12px 0 0;font-size:13px;padding:8px 10px;background:#fff;border:1px solid var(--line);border-radius:6px}
+#checkedfor label{margin-right:12px;white-space:nowrap}
+.step{margin:20px 0;border-left:4px solid var(--agent);background:#fff;border-radius:4px;padding:8px 12px}
+.step.user{border-color:var(--user)}.step.system{border-color:var(--system)}
+.role{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin-bottom:4px}
+.step.user .role{color:var(--user)}.step.system .role{color:var(--system)}
+.f{margin:4px 0}
+.f .lbl{font-size:11px;color:var(--muted);text-transform:uppercase}
+.scope{white-space:pre-wrap;word-break:break-word}
+.f.code .scope{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:#fafaf9;padding:6px 8px;border-radius:4px;max-height:520px;overflow:auto}
+.f.call{border-left:3px solid var(--tool);padding-left:8px}.f.obs{border-left:3px solid var(--obs);padding-left:8px}
+.f.reason .scope{font-style:italic;color:#57534e}
+details summary{cursor:pointer;font-size:12px;color:var(--muted)}
+mark.hl{background:#fde68a;cursor:pointer;color:inherit;border-radius:2px}
+mark.hl.sugg{background:#cffafe;border-bottom:2px dashed var(--sugg)}
+mark.hl.hot,.mnote.hot{outline:2px solid var(--fg)}
+mark.pending{background:#bfdbfe}
+.mnote{position:absolute;left:0;width:260px;background:#fff;border:1px solid var(--line);border-left:4px solid var(--human);border-radius:4px;padding:6px 8px;font-size:12.5px}
+.mnote.sugg{border-left-color:var(--sugg)}
+.mnote .q{color:var(--muted);font-style:italic;max-height:3.2em;overflow:hidden}
+.mnote .tag{font-size:10px;font-weight:700;color:var(--sugg);text-transform:uppercase}
+.mnote .acts{display:none;gap:6px;margin-top:4px}.mnote:hover .acts,.mnote.sugg .acts{display:flex}
+.mnote button{font-size:11px;border:1px solid var(--line);background:#fff;border-radius:4px;cursor:pointer;padding:1px 6px}
+#pop{position:absolute;z-index:40;display:none;background:#fff;border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 16px #0002;padding:8px;width:340px}
+#pop input{width:100%;font:inherit;padding:6px;border:1px solid var(--line);border-radius:4px}
+#pop .hint{font-size:11px;color:var(--muted);margin-top:4px}
+#map,#progress{max-width:1100px;margin:0 auto;padding:24px 16px}
+#map svg{background:#fff;border:1px solid var(--line);border-radius:8px}
+#tip{position:fixed;pointer-events:none;background:var(--fg);color:#fff;font-size:12px;padding:6px 8px;border-radius:6px;display:none;z-index:60}
+#modes{display:flex;flex-wrap:wrap;gap:6px}
+.mode{border-radius:6px;padding:8px;min-width:200px;max-height:340px;overflow:auto}
+.mode h3{margin:0 0 4px;font-size:14px}.mode .desc{font-size:12px;color:#44403c}
+.mode li{font-size:12px;cursor:pointer}.mode li:hover{text-decoration:underline}
+#sugg table{width:100%;border-collapse:collapse;font-size:13px}#sugg td{border-bottom:1px solid var(--line);padding:4px 6px;vertical-align:top}
+.qt{cursor:pointer;color:#0e7490}.empty{color:var(--muted);font-style:italic}
+</style>
+</head>
+<body>
+<div id="top">
+  <b>atif-evals review</b>
+  <span class="tabs"><button data-v="content" class="on">Traces</button><button data-v="map">Map</button><button data-v="progress">Progress</button></span>
+  <span id="stat"></span>
+  <span class="nav"><button class="nb" id="prev">←</button><select id="pick"></select><button class="nb" id="next">→</button></span>
+</div>
+<div id="toast"></div><div id="tip"></div>
+<div class="view on" id="v-content"><div id="wrap"><div id="doc"></div><div id="margin"></div></div></div>
+<div class="view" id="v-map"><div id="map"></div></div>
+<div class="view" id="v-progress"><div id="progress"><h2>Failure modes</h2><div id="modes"></div><h2>Agent suggestions</h2><div id="sugg"></div></div></div>
+<div id="pop"><input id="pop-in" placeholder="What's wrong here? Enter saves, Esc cancels"><div class="hint" id="pop-q"></div></div>
+<script>
+const S={samples:[],ann:{schema_version:1,annotations:[]},pat:{schema_version:1,patterns:[]},sugg:[],graph:[],cur:0,view:'content',pending:null};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const uid=()=>Math.random().toString(36).slice(2,10);
+const CL=['#60a5fa','#f472b6','#34d399','#fbbf24','#a78bfa','#f87171','#22d3ee','#a3e635','#fb923c','#94a3b8'];
+// Offsets are Unicode code points, as in Python. The DOM counts UTF-16 units.
+const toCP=(t,u)=>Array.from(t.slice(0,u)).length;
+const toU16=(t,cp)=>Array.from(t).slice(0,cp).join('').length;
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(()=>e.style.display='none',3500)}
+async function get(p){return (await fetch(p,{cache:'no-store'})).json()}
+async function post(p,b){return fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})}
+const notes=()=>S.ann.annotations;
+function saveAnn(){localStorage.setItem('atif-ann',JSON.stringify(S.ann));post('/api/annotations',S.ann);stat()}
+const rec=()=>S.samples[S.cur];
+function stat(){const done=new Set(notes().map(a=>a.trajectory_id));$('#stat').textContent=`${notes().length} notes · ${done.size}/${S.samples.length} traces with notes · ${S.sugg.filter(s=>s.status==='pending').length} suggestions pending`;fillPick()}
+function fillPick(){const done=new Set(notes().map(a=>a.trajectory_id));$('#pick').innerHTML=S.samples.map((r,i)=>`<option value="${i}" ${i===S.cur?'selected':''}>${done.has(r.id)?'✓ ':''}${i+1}. ${esc(r.id)}</option>`).join('')}
+
+function fieldClass(f){return f.startsWith('tool_calls')?(f.endsWith('arguments')?'code call':'call'):f.startsWith('observation')?'code obs':f==='reasoning_content'?'reason':''}
+function fieldLabel(f,s){if(f==='message')return '';if(f==='reasoning_content')return 'reasoning';const m=f.match(/tool_calls\[(\d+)\]\.(\w+)/);if(m)return m[2]==='function_name'?'tool call':'arguments';const o=f.match(/observation\.results\[(\d+)\]/);return o?'result':f}
+function renderRecord(){
+  const r=rec();if(!r){$('#doc').innerHTML='<p class="empty">No trajectories.</p>';return}
+  let h=`<h1>${esc(r.id)}</h1><div class="badges"><span class="badge">${esc(r.agent)}</span>${r.model?`<span class="badge">${esc(r.model)}</span>`:''}<span class="badge">task ${esc(r.task_id)}</span><span class="badge">${r.steps.length} steps</span></div>`;
+  if(S.pat.patterns.length)h+=`<div id="checkedfor"><b>Checked for:</b> ${S.pat.patterns.map(p=>`<label><input type="checkbox" data-mode="${esc(p.name)}" ${(p.checked||[]).includes(r.id)?'checked':''}> ${esc(p.name)}</label>`).join('')}</div>`;
+  for(const s of r.steps){
+    h+=`<div class="step ${esc(s.source)}"><div class="role">step ${s.step_id} · ${esc(s.source)}</div>`;
+    for(const f of s.fields){
+      if(f.field.endsWith('function_name')){h+=`<div class="f call"><b>${esc(f.text)}</b></div>`;continue}
+      if(f.field==='message'&&!f.text)continue;
+      const sc=`<div class="scope" data-tid="${esc(r.id)}" data-step="${s.step_id}" data-field="${esc(f.field)}">${esc(f.text)}</div>`;
+      const lbl=fieldLabel(f.field);
+      const body=f.text.length>1500?`<details><summary>${esc(f.text.split('\n')[0].slice(0,120))} … (${f.text.length.toLocaleString()} chars)</summary>${sc}</details>`:sc;
+      h+=`<div class="f ${fieldClass(f.field)}">${lbl?`<div class="lbl">${lbl}</div>`:''}${body}</div>`}
+    h+='</div>'}
+  $('#doc').innerHTML=h;window.scrollTo(0,0);
+  document.querySelectorAll('#checkedfor input').forEach(cb=>cb.onchange=async()=>{
+    await post('/api/checked',{trajectory_id:r.id,mode:cb.dataset.mode,checked:cb.checked});S.pat=await get('/api/patterns')});
+  paint()}
+function scopeOf(a){return document.querySelector(`.scope[data-tid="${CSS.escape(a.trajectory_id)}"][data-step="${a.step_id}"][data-field="${CSS.escape(a.field)}"]`)}
+function wrap(sc,s16,e16,cls,id){
+  const marks=[],w=document.createTreeWalker(sc,NodeFilter.SHOW_TEXT),nodes=[];let n,off=0;while(n=w.nextNode())nodes.push(n);
+  for(const t of nodes){const L=t.length,a=Math.max(s16,off),b=Math.min(e16,off+L);
+    if(a<b){let x=t;if(a>off)x=x.splitText(a-off);if(b-a<x.length)x.splitText(b-a);const m=document.createElement('mark');m.className=cls;if(id)m.dataset.aid=id;x.parentNode.insertBefore(m,x);m.appendChild(x);marks.push(m)}
+    off+=L}
+  return marks}
+function unwrap(sel){document.querySelectorAll(sel).forEach(m=>{const p=m.parentNode;while(m.firstChild)p.insertBefore(m.firstChild,m);p.removeChild(m);p.normalize()})}
+function items(){const r=rec();if(!r)return[];return[...notes().filter(a=>a.trajectory_id===r.id).map(a=>({...a,_k:'ann'})),...S.sugg.filter(s=>s.trajectory_id===r.id&&s.status==='pending').map(s=>({...s,_k:'sugg'}))]}
+function paint(){
+  unwrap('mark.hl');$('#margin').innerHTML='';const its=items();
+  for(const a of its){const sc=scopeOf(a);if(!sc)continue;const t=sc.textContent;
+    let s=a.start,e=a.end;if(Array.from(t).slice(s,e).join('')!==a.quote){const i=t.indexOf(a.quote);if(i<0)continue;s=toCP(t,i);e=s+Array.from(a.quote).length}
+    const ms=wrap(sc,toU16(t,s),toU16(t,e),'hl'+(a._k==='sugg'?' sugg':''),a.id);a._m=ms[0];const d=sc.closest('details');if(d)d.open=true}
+  for(const a of its){if(!a._m)continue;const n=document.createElement('div');n.className='mnote'+(a._k==='sugg'?' sugg':'');n.dataset.aid=a.id;
+    n.innerHTML=(a._k==='sugg'?`<div class="tag">agent suggestion${a.mode?' · '+esc(a.mode):''}</div>`:'')+`<div class="q">“${esc(a.quote.slice(0,140))}”</div><div>${esc(a.note)}</div>`+
+      (a._k==='sugg'?'<div class="acts"><button data-act="acc">Accept</button><button data-act="dis">Dismiss</button></div>':'<div class="acts"><button data-act="edit">Edit</button><button data-act="del">Delete</button></div>');
+    $('#margin').appendChild(n);a._n=n}
+  layout(its)}
+function layout(its){const top0=$('#margin').getBoundingClientRect().top;let last=-1e9;
+  its.filter(a=>a._n).sort((x,y)=>x._m.getBoundingClientRect().top-y._m.getBoundingClientRect().top).forEach(a=>{let y=Math.max(a._m.getBoundingClientRect().top-top0,last+8);a._n.style.top=y+'px';last=y+a._n.offsetHeight})}
+window.addEventListener('resize',()=>S.view==='content'&&paint());
+document.addEventListener('toggle',()=>S.view==='content'&&paint(),true);
+function hot(id){document.querySelectorAll('.hot').forEach(x=>x.classList.remove('hot'));if(id)document.querySelectorAll(`[data-aid="${id}"]`).forEach(x=>x.classList.add('hot'))}
+$('#doc').addEventListener('mouseover',e=>hot(e.target.closest('mark.hl')?.dataset.aid));
+$('#margin').addEventListener('mouseover',e=>hot(e.target.closest('.mnote')?.dataset.aid));
+$('#margin').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const id=b.closest('.mnote').dataset.aid;
+  if(b.dataset.act==='del'){S.ann.annotations=notes().filter(a=>a.id!==id);saveAnn();paint()}
+  if(b.dataset.act==='edit'){const a=notes().find(a=>a.id===id);const v=prompt('Edit note',a.note);if(v!=null){a.note=v;saveAnn();paint()}}
+  if(b.dataset.act==='acc'||b.dataset.act==='dis')resolveSugg([id],b.dataset.act==='acc')});
+$('#doc').addEventListener('mouseup',e=>{
+  if(e.target.closest('summary,#checkedfor'))return;const sel=getSelection();if(!sel.rangeCount||sel.isCollapsed)return;
+  const rg=sel.getRangeAt(0),sa=rg.startContainer.parentElement?.closest('.scope'),sb=rg.endContainer.parentElement?.closest('.scope');
+  if(!sa||sa!==sb){if(sa||sb)toast('Select text within one field');return}
+  const pre=document.createRange();pre.setStart(sa,0);pre.setEnd(rg.startContainer,rg.startOffset);
+  const s16=pre.toString().length,quote=rg.toString();if(!quote.trim())return;const t=sa.textContent;
+  const box=rg.getBoundingClientRect();sel.removeAllRanges();cancelPending();wrap(sa,s16,s16+quote.length,'pending');
+  const start=toCP(t,s16);S.pending={trajectory_id:sa.dataset.tid,step_id:+sa.dataset.step,field:sa.dataset.field,start,end:start+Array.from(quote).length,quote};
+  const p=$('#pop');p.style.display='block';p.style.left=Math.min(box.left+scrollX,innerWidth-360)+'px';p.style.top=(box.bottom+scrollY+6)+'px';
+  $('#pop-q').textContent='“'+quote.slice(0,120)+(quote.length>120?'…':'')+'”';const i=$('#pop-in');i.value='';setTimeout(()=>i.focus(),0)});
+function cancelPending(){unwrap('mark.pending');S.pending=null;$('#pop').style.display='none'}
+$('#pop-in').addEventListener('keydown',e=>{if(e.key==='Escape')cancelPending();
+  if(e.key==='Enter'&&e.target.value.trim()){notes().push({id:uid(),...S.pending,note:e.target.value.trim(),by:'human'});cancelPending();saveAnn();paint()}});
+document.addEventListener('mousedown',e=>{if(S.pending&&!e.target.closest('#pop'))cancelPending()});
+function resolveSugg(ids,accept){const upd=[];
+  for(const id of ids){const s=S.sugg.find(x=>x.id===id);if(!s||s.status!=='pending')continue;s.status=accept?'accepted':'dismissed';upd.push({id,status:s.status});
+    if(accept)notes().push({id:'s-'+s.id,trajectory_id:s.trajectory_id,step_id:s.step_id,field:s.field,start:s.start,end:s.end,quote:s.quote,note:s.note,by:'agent-accepted'})}
+  post('/api/suggestions',upd);if(accept)saveAnn();stat();render()}
+
+function hull(P){P=P.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);if(P.length<3)return P;const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);const lo=[],up=[];
+  for(const p of P){while(lo.length>=2&&cr(lo.at(-2),lo.at(-1),p)<=0)lo.pop();lo.push(p)}for(const p of P.slice().reverse()){while(up.length>=2&&cr(up.at(-2),up.at(-1),p)<=0)up.pop();up.push(p)}
+  return lo.slice(0,-1).concat(up.slice(0,-1))}
+function renderMap(){const G=S.graph;if(!G.length){$('#map').innerHTML='<p class="empty">No map yet. The error-discovery skill writes graph.json ({id, x, y, cluster}) after clustering.</p>';return}
+  const W=Math.min(1000,innerWidth-40),H=Math.min(680,innerHeight-120),pad=30,xs=G.map(g=>g.x),ys=G.map(g=>g.y),[x0,x1,y0,y1]=[Math.min(...xs),Math.max(...xs),Math.min(...ys),Math.max(...ys)];
+  const sx=x=>pad+(x-x0)/(x1-x0||1)*(W-2*pad),sy=y=>H-pad-(y-y0)/(y1-y0||1)*(H-2*pad),inS=new Map(S.samples.map((r,i)=>[r.id,i])),ann=new Set(notes().map(a=>a.trajectory_id));
+  let s=`<svg width="${W}" height="${H}">`;
+  for(const c of new Set(G.map(g=>g.cluster))){const h=hull(G.filter(g=>g.cluster===c).map(g=>[sx(g.x),sy(g.y)]));if(h.length>=3)s+=`<polygon points="${h.map(p=>p.join(',')).join(' ')}" fill="${CL[c%10]}" fill-opacity=".12" stroke="${CL[c%10]}" stroke-opacity=".5" stroke-width="14" stroke-linejoin="round"/>`}
+  for(const g of G){const samp=inS.has(g.id),r=samp?8:4.5;s+=`<circle class="pt" data-id="${esc(g.id)}" cx="${sx(g.x)}" cy="${sy(g.y)}" r="${r}" fill="${ann.has(g.id)?'#f97316':CL[g.cluster%10]}" ${samp?'stroke="#1c1917" stroke-width="2"':'stroke="#fff"'} style="cursor:${samp?'pointer':'default'}"/>`}
+  $('#map').innerHTML=s+'</svg>';const tip=$('#tip');
+  $('#map').querySelectorAll('.pt').forEach(el=>{const g=G.find(g=>String(g.id)===el.dataset.id);
+    el.onmousemove=e=>{tip.style.display='block';tip.style.left=e.clientX+12+'px';tip.style.top=e.clientY+12+'px';tip.innerHTML=`<b>${esc(g.id)}</b><br>cluster ${g.cluster} · ${notes().filter(a=>a.trajectory_id===g.id).length} notes`};
+    el.onmouseleave=()=>tip.style.display='none';el.onclick=()=>{if(inS.has(g.id)){tip.style.display='none';S.cur=inS.get(g.id);show('content')}}})}
+function goto(tid,aid){const i=S.samples.findIndex(r=>r.id===tid);if(i<0)return;S.cur=i;show('content');setTimeout(()=>{const m=document.querySelector(`mark.hl[data-aid="${aid}"]`);if(m){m.scrollIntoView({block:'center'});hot(aid)}},50)}
+function renderProgress(){const byId=new Map(notes().map(a=>[a.id,a]));
+  const modes=S.pat.patterns.map(p=>({...p,anns:(p.annotation_ids||[]).map(i=>byId.get(i)).filter(Boolean)})).sort((a,b)=>b.anns.length-a.anns.length);
+  $('#modes').innerHTML=modes.length?modes.map((m,i)=>`<div class="mode" style="flex:${Math.max(1,m.anns.length)} 1 ${140+m.anns.length*40}px;background:${CL[i%10]}33;border:1px solid ${CL[i%10]}"><h3>${esc(m.name)} <span style="color:var(--muted);font-weight:400">(${m.anns.length} notes · checked ${(m.checked||[]).length})</span></h3><div class="desc">${esc(m.description||'')}</div><ul style="padding-left:16px;margin:4px 0 0">${m.anns.map(a=>`<li data-t="${esc(a.trajectory_id)}" data-a="${a.id}">${esc(a.note)}</li>`).join('')}</ul></div>`).join(''):`<p class="empty">No failure modes yet (${notes().length} notes).</p>`;
+  $('#modes').querySelectorAll('li').forEach(li=>li.onclick=()=>goto(li.dataset.t,li.dataset.a));
+  const pend=S.sugg.filter(s=>s.status==='pending');
+  $('#sugg').innerHTML=pend.length?`<div style="margin-bottom:8px"><label><input type="checkbox" id="sall" checked> Select all</label> <button id="sacc">Accept selected</button> <button id="sdis">Dismiss selected</button></div><table>${pend.map(s=>`<tr><td><input type="checkbox" class="sck" value="${s.id}" checked></td><td><b>${esc(s.mode||'')}</b><br>${esc(s.note)}</td><td class="qt" data-t="${esc(s.trajectory_id)}" data-a="${s.id}">“${esc((s.quote||'').slice(0,160))}”</td><td style="color:var(--muted)">${esc(s.trajectory_id)}</td></tr>`).join('')}</table>`:'<p class="empty">No pending suggestions.</p>';
+  if(pend.length){$('#sall').onchange=e=>document.querySelectorAll('.sck').forEach(c=>c.checked=e.target.checked);const chosen=()=>[...document.querySelectorAll('.sck:checked')].map(c=>c.value);
+    $('#sacc').onclick=()=>resolveSugg(chosen(),true);$('#sdis').onclick=()=>resolveSugg(chosen(),false);document.querySelectorAll('.qt').forEach(td=>td.onclick=()=>goto(td.dataset.t,td.dataset.a))}}
+function render(){if(S.view==='content')renderRecord();if(S.view==='map')renderMap();if(S.view==='progress')renderProgress()}
+function show(v){S.view=v;document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));fillPick();render()}
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>show(b.dataset.v));
+$('#pick').onchange=e=>{S.cur=+e.target.value;show('content')};
+$('#prev').onclick=()=>{if(S.cur>0){S.cur--;show('content')}};$('#next').onclick=()=>{if(S.cur<S.samples.length-1){S.cur++;show('content')}};
+document.addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(e.key==='ArrowRight')$('#next').click();if(e.key==='ArrowLeft')$('#prev').click()});
+async function poll(first){const [sm,sg,pt,gr]=await Promise.all([get('/api/samples'),get('/api/suggestions'),get('/api/patterns'),get('/api/graph')]);
+  const newS=sm.length-S.samples.length,oldP=S.sugg.filter(s=>s.status==='pending').length,newP=sg.filter(s=>s.status==='pending').length;
+  const changed=newS||JSON.stringify(sg)!==JSON.stringify(S.sugg)||JSON.stringify(pt)!==JSON.stringify(S.pat);
+  S.samples=sm;S.sugg=sg;S.pat=pt;S.graph=gr;
+  if(!first){if(newS>0)toast(`${newS} trajectories added to the sample`);if(newP>oldP)toast(`${newP-oldP} new agent suggestions`)}
+  if(changed&&!first&&!S.pending&&!getSelection().toString())render();stat()}
+(async()=>{S.ann=await get('/api/annotations');
+  if(!notes().length){const bk=JSON.parse(localStorage.getItem('atif-ann')||'null');if(bk&&bk.annotations?.length){S.ann=bk;saveAnn();toast('Restored notes from local backup')}}
+  await poll(true);show('content');setInterval(poll,5000)})();
+</script>
+</body>
+</html>

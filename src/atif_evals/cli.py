@@ -174,6 +174,22 @@ def _report(sub):
     p.set_defaults(run=run)
 
 
+@command("review")
+def _review(sub):
+    p = sub.add_parser("review", help="serve the review app over a directory of ATIF files")
+    p.add_argument("dir", type=Path)
+    p.add_argument("--data", type=Path, default=Path("error_discovery_data"))
+    p.add_argument("--port", type=int, default=8765)
+
+    def run(a):
+        from .review.server import make_server
+        srv = make_server(a.dir, a.data, a.port)
+        print(f"http://localhost:{srv.server_address[1]}", flush=True)
+        srv.serve_forever()
+        return 0
+    p.set_defaults(run=run)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="atif-evals")
     sub = ap.add_subparsers(required=True)

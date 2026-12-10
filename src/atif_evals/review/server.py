@@ -1,0 +1,108 @@
+"""Review server for ATIF trajectories, following the evals skills' error-discovery app contract.
+
+GET  /                  the app
+GET  /api/samples       trajectories under review, with each step's reviewable text
+POST /api/samples       list of trajectory IDs to add to the sample
+GET  /api/graph         graph.json from the data dir, if the skill wrote one
+GET|POST /api/annotations, /api/patterns   schema_version 1 label files (full replacement)
+GET|POST /api/suggestions                  agent suggestions, upserted by id
+POST /api/checked       {trajectory_id, mode, checked}: record that a trace was checked for a mode
+"""
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .. import atif
+from ..labels import SCHEMA_VERSION
+
+APP = Path(__file__).parent / "app.html"
+
+
+def _sample(tid: str, path: Path, t) -> dict:
+    steps = []
+    for s in t.steps:
+        steps.append({"step_id": s.step_id, "source": s.source,
+                      "tool_names": [c.function_name for c in s.tool_calls or []],
+                      "fields": [{"field": f, "text": atif.field_text(s, f)} for f in atif.string_fields(s)]})
+    return {"id": tid, "file": path.name, "task_id": atif.task_id(t, path),
+            "agent": t.agent.name, "model": t.agent.model_name, "steps": steps}
+
+
+def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHTTPServer:
+    data_dir = Path(data_dir)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    trajs = atif.load_dir(atif_dir)
+    lock = threading.Lock()
+    defaults = {"annotations": {"schema_version": SCHEMA_VERSION, "annotations": []},
+                "patterns": {"schema_version": SCHEMA_VERSION, "patterns": []},
+                "suggestions": [], "graph": []}
+
+    def read(name):
+        f = data_dir / f"{name}.json"
+        with lock:
+            return json.loads(f.read_text()) if f.exists() else defaults.get(name)
+
+    def write(name, obj):
+        with lock:
+            tmp = data_dir / f".{name}.json.tmp"
+            tmp.write_text(json.dumps(obj, indent=1, ensure_ascii=False))
+            tmp.replace(data_dir / f"{name}.json")
+
+    def sample_ids():
+        ids = read("samples")
+        return [i for i in ids if i in trajs] if ids is not None else sorted(trajs)
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def send(self, code, body, ctype="application/json"):
+            b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            p = self.path.split("?")[0]
+            if p == "/":
+                return self.send(200, APP.read_bytes(), "text/html; charset=utf-8")
+            if p == "/api/samples":
+                return self.send(200, [_sample(i, *trajs[i]) for i in sample_ids()])
+            if p in ("/api/annotations", "/api/patterns", "/api/suggestions", "/api/graph"):
+                return self.send(200, read(p.rsplit("/", 1)[1]))
+            self.send(404, {"error": "not found"})
+
+        def do_POST(self):
+            p = self.path.split("?")[0]
+            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
+            if p == "/api/samples":
+                cur = read("samples") or []
+                write("samples", cur + [i for i in body if i in trajs and i not in cur])
+            elif p in ("/api/annotations", "/api/patterns"):
+                if not isinstance(body, dict) or body.get("schema_version") != SCHEMA_VERSION:
+                    return self.send(400, {"error": f"needs schema_version {SCHEMA_VERSION}"})
+                write(p.rsplit("/", 1)[1], body)
+            elif p == "/api/suggestions":
+                cur = {s["id"]: s for s in read("suggestions")}
+                for s in body:
+                    cur[s["id"]] = {**cur.get(s["id"], {}), **s}
+                write("suggestions", list(cur.values()))
+            elif p == "/api/checked":
+                doc = read("patterns")
+                for m in doc["patterns"]:
+                    if m["name"] == body["mode"]:
+                        checked = set(m.get("checked", []))
+                        (checked.add if body["checked"] else checked.discard)(body["trajectory_id"])
+                        m["checked"] = sorted(checked)
+                write("patterns", doc)
+            else:
+                return self.send(404, {"error": "not found"})
+            self.send(200, {"ok": True})
+
+    return ThreadingHTTPServer(("127.0.0.1", port), H)
