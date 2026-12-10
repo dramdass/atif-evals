@@ -1,0 +1,130 @@
+"""What generated Inspect tasks import: the replay solver, mode scorers and rendering."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from harbor.models.trajectories import Trajectory
+from inspect_ai import Task
+from inspect_ai.dataset import MemoryDataset, Sample
+from inspect_ai.model import ModelOutput, get_model
+from inspect_ai.scorer import Score, Target, mean, scorer
+from inspect_ai.solver import TaskState, solver
+
+from . import atif
+
+HEAD = TAIL = 2000
+
+
+@dataclass
+class Verdict:
+    failed: bool
+    explanation: str = ""
+    step_id: int | None = None
+
+
+def _cut(text: str) -> str:
+    if len(text) <= HEAD + TAIL:
+        return text
+    return f"{text[:HEAD]}\n… [{len(text) - HEAD - TAIL} chars cut] …\n{text[-TAIL:]}"
+
+
+def render(t: Trajectory) -> str:
+    lines = []
+    for s in t.steps:
+        lines.append(f"[step {s.step_id}] {s.source}: {atif.canonical(s.message)}")
+        if s.reasoning_content:
+            lines.append(f"  reasoning: {s.reasoning_content}")
+        for c in s.tool_calls or []:
+            lines.append(f"  tool call {c.tool_call_id} {c.function_name}: {json.dumps(c.arguments, sort_keys=True, ensure_ascii=False)}")
+        for r in (s.observation.results if s.observation else []):
+            lines.append(f"  result {r.source_call_id}: {_cut(atif.canonical(r.content))}")
+    return "\n".join(lines)
+
+
+def _trajectory(state: TaskState, base: Path) -> Trajectory:
+    return atif.load(base / state.metadata["trajectory"])
+
+
+@solver
+def replay(base: Path):
+    """Load the recorded trajectory. Never calls the agent's model."""
+    async def solve(state, generate):
+        t = _trajectory(state, base)
+        last = next((s.message for s in reversed(t.steps) if s.source == "agent" and s.message), "")
+        state.output = ModelOutput.from_content(model="replay", content=atif.canonical(last))
+        return state
+    return solve
+
+
+def file_hash(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+
+
+def _load_check(path: Path):
+    spec = importlib.util.spec_from_file_location(f"atif_check_{path.stem}", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.check
+
+
+def _verdict_from_judge(text: str) -> Verdict:
+    last = next((l.strip().upper() for l in reversed(text.splitlines()) if l.strip()), "")
+    if last.startswith("FAIL"):
+        return Verdict(True, text)
+    if last.startswith("PASS"):
+        return Verdict(False, text)
+    raise ValueError(f"judge answered neither PASS nor FAIL: {last[:80]!r}")
+
+
+def mode_scorer(mode: str, description: str, base: Path):
+    check_file, prompt_file = base / "checks" / f"{mode}.py", base / "prompts" / f"{mode}.md"
+    kind, impl_file = ("check", check_file) if check_file.exists() else ("judge", prompt_file)
+
+    @scorer(metrics=[mean()], name=mode)
+    def _scorer():
+        check = _load_check(check_file) if kind == "check" else None
+        template = prompt_file.read_text() if kind == "judge" else None
+        digest = file_hash(impl_file)
+
+        async def score(state: TaskState, target: Target) -> Score:
+            t = _trajectory(state, base)
+            if check:
+                v = check(t)
+            else:
+                prompt = template.format(mode=mode, description=description, trajectory=render(t))
+                out = await get_model(role="grader").generate(prompt)
+                v = _verdict_from_judge(out.completion)
+            labeled = json.loads(target.text or "{}").get(mode) if target.text else None
+            return Score(value=1 if v.failed else 0, explanation=v.explanation,
+                         metadata={"mode": mode, "kind": kind, "hash": digest, "label": labeled,
+                                   "step_id": v.step_id, "split": state.metadata.get("split")})
+        return score
+    return _scorer()
+
+
+def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
+    if trajectories:
+        src = Path(trajectories)
+        files = sorted(src.glob("*.json")) if src.is_dir() else [src]
+        out = []
+        for f in files:
+            t = atif.load(f)
+            out.append(Sample(id=atif.traj_id(t, f), input=atif.first_user_text(t) or "", target="",
+                              metadata={"trajectory": str(f.resolve()), "task_id": atif.task_id(t, f), "split": "unlabeled"}))
+        return out
+    rows = [json.loads(l) for l in (base / "dataset.jsonl").read_text().splitlines() if l.strip()]
+    return [Sample(id=r["id"], input=r["input"] or "(no user message)", target=r["target"], metadata=r["metadata"])
+            for r in rows if split == "all" or r["metadata"]["split"] == split]
+
+
+def make_task(base: Path, split: str = "dev", trajectories: str | None = None) -> Task:
+    base = Path(base)
+    modes = json.loads((base / "modes.json").read_text())["modes"]
+    scorers = [mode_scorer(m["name"], m["description"], base) for m in modes
+               if (base / "checks" / f"{m['name']}.py").exists() or (base / "prompts" / f"{m['name']}.md").exists()]
+    return Task(dataset=MemoryDataset(_samples(base, split, trajectories)), solver=replay(base), scorer=scorers)

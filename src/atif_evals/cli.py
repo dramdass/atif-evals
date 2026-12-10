@@ -60,6 +60,7 @@ def _check(sub):
     p = sub.add_parser("check", help="validate labels and count them per failure mode")
     p.add_argument("dir", type=Path, help="directory of ATIF files")
     p.add_argument("--labels", type=Path, default=Path("error_discovery_data"))
+    p.add_argument("--seed", default="atif-evals")
 
     def run(a):
         from . import labels
@@ -72,11 +73,37 @@ def _check(sub):
         placed, unplaced = labels.resolve(ls, trajs)
         for u in unplaced:
             print(f"note {u.id} on {u.trajectory_id}: quote not found: {u.quote[:60]!r}", file=sys.stderr)
-        c = labels.counts(labels.label_matrix(ls, placed, trajs))
-        print(f"{'mode':<40} {'positive':>8} {'negative':>8} {'unlabeled':>9}")
-        for m, n in c.items():
-            print(f"{m:<40} {n['positive']:>8} {n['negative']:>8} {n['unlabeled']:>9}")
+        from . import splits
+        matrix = labels.label_matrix(ls, placed, trajs)
+        tasks = {tid: atif.task_id(t, p) for tid, (p, t) in trajs.items()}
+        split_of = splits.assign(sorted(set(tasks.values())), a.seed)
+        print(f"{'mode':<40} {'split':<6} {'positive':>8} {'negative':>8} {'unlabeled':>9}")
+        for name in ("train", "dev", "test"):
+            part = {tid: v for tid, v in matrix.items() if split_of[tasks[tid]] == name}
+            for m, n in labels.counts(part).items():
+                print(f"{m:<40} {name:<6} {n['positive']:>8} {n['negative']:>8} {n['unlabeled']:>9}")
         return 1 if unplaced else 0
+    p.set_defaults(run=run)
+
+
+@command("build")
+def _build(sub):
+    p = sub.add_parser("build", help="write an Inspect task, dataset and splits")
+    p.add_argument("dir", type=Path, help="directory of ATIF files")
+    p.add_argument("--labels", type=Path, default=Path("error_discovery_data"))
+    p.add_argument("--out", type=Path, default=Path("evals/atif"))
+    p.add_argument("--seed", default="atif-evals")
+
+    def run(a):
+        from . import labels
+        from .build import build
+        try:
+            build(a.dir, a.labels, a.out, a.seed)
+        except (labels.LabelError, atif.AtifError) as e:
+            print(e, file=sys.stderr)
+            return 1
+        print(a.out / "task.py")
+        return 0
     p.set_defaults(run=run)
 
 
