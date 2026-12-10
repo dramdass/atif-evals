@@ -64,3 +64,24 @@ def test_unlabeled_samples_without_harbor_extra_use_the_trajectory_agent(tmp_pat
     (tmp_path / "atif" / "t.json").write_text(json.dumps({**TRAJ, "session_id": "t"}))
     [s] = runtime._samples(tmp_path, "unlabeled", str(tmp_path / "atif"))
     assert s.metadata["agent"] == "terminus-2/openai/glm-5" and s.metadata["reward"] is None
+
+
+def test_fields_the_schema_rejects_are_dropped_and_recorded(tmp_path):
+    job = tmp_path / "job"
+    d = trial(job, "build-x__AAA", 1.0)
+    data = json.loads((d / "agent" / "trajectory.json").read_text())
+    data["final_metrics"] = {"total_prompt_tokens": 10, "total_tokens": 99}
+    (d / "agent" / "trajectory.json").write_text(json.dumps(data))
+    [p] = convert(job, "harbor-job", tmp_path / "atif")
+    t = atif.load(p)
+    assert t.final_metrics.total_prompt_tokens == 10
+    assert t.extra["harbor"]["dropped"] == ["final_metrics.total_tokens"]
+
+
+def test_unloadable_trajectory_is_skipped_with_a_warning(tmp_path, capsys):
+    job = tmp_path / "job"
+    d = trial(job, "build-x__AAA", 1.0)
+    (d / "agent" / "trajectory.json").write_text('{"steps": "nope"}')
+    trial(job, "build-x__BBB", 0.0)
+    assert [p.stem for p in convert(job, "harbor-job", tmp_path / "atif")] == ["build-x__BBB"]
+    assert "build-x__AAA" in capsys.readouterr().err
