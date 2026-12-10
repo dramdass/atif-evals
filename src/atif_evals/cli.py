@@ -126,6 +126,54 @@ def _calibrate(sub):
     p.set_defaults(run=run)
 
 
+@command("reward")
+def _reward(sub):
+    p = sub.add_parser("reward", help="print a Harbor reward.json from an Inspect log of one trajectory")
+    p.add_argument("log", type=Path)
+
+    def run(a):
+        import json
+
+        from inspect_ai.log import read_eval_log
+        rewards: dict[str, int] = {}
+        for s in read_eval_log(str(a.log)).samples or []:
+            for name, sc in (s.scores or {}).items():
+                rewards[name] = max(rewards.get(name, 0), 1 if sc.value == 1 else 0)
+        rewards["any_failure"] = max(rewards.values(), default=0)
+        print(json.dumps(rewards, sort_keys=True))
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("harbor")
+def _harbor(sub):
+    p = sub.add_parser("harbor", help="write one Harbor task per task ID")
+    p.add_argument("dir", type=Path, help="directory of ATIF files")
+    p.add_argument("--eval-dir", type=Path, default=Path("evals/atif"))
+    p.add_argument("--env", type=Path, required=True, help="environment dir, shared or one subdir per task ID")
+    p.add_argument("--out", type=Path, default=Path("harbor-tasks"))
+
+    def run(a):
+        from .harbor_tasks import write_tasks
+        for d in write_tasks(a.dir, a.eval_dir, a.env, a.out):
+            print(d)
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("report")
+def _report(sub):
+    p = sub.add_parser("report", help="observed and corrected failure rates per agent for a Harbor job")
+    p.add_argument("job_dir", type=Path)
+    p.add_argument("--calibration", type=Path, default=Path("evals/atif/calibration.json"))
+
+    def run(a):
+        from .report import report
+        print(report(a.job_dir, a.calibration))
+        return 0
+    p.set_defaults(run=run)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="atif-evals")
     sub = ap.add_subparsers(required=True)
