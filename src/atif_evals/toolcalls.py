@@ -27,12 +27,14 @@ class Command:
     step_id: int
     text: str
     output: str
+    index: int = 0  # position among all tool calls in the run
 
 
 @dataclass
 class Edit:
     step_id: int
     how: str
+    index: int = 0
 
 
 def _calls(t: Trajectory):
@@ -50,29 +52,44 @@ def _calls(t: Trajectory):
             yield s.step_id, c, out
 
 
+def _indexed(t: Trajectory):
+    for n, (step_id, c, out) in enumerate(_calls(t)):
+        yield n, step_id, c, out
+
+
 def commands(t: Trajectory) -> Iterator[Command]:
-    for step_id, c, out in _calls(t):
+    for n, step_id, c, out in _indexed(t):
         args = c.arguments if isinstance(c.arguments, dict) else {}
         text = next((args[k] for k in COMMAND_KEYS if isinstance(args.get(k), str)), None)
         if text is not None and c.function_name not in EDIT_TOOLS:
-            yield Command(step_id, text, out)
+            yield Command(step_id, text, out, n)
 
 
 def edits(t: Trajectory) -> Iterator[Edit]:
-    for step_id, c, _ in _calls(t):
+    for n, step_id, c, _ in _indexed(t):
         if c.function_name in EDIT_TOOLS:
-            yield Edit(step_id, c.function_name)
+            yield Edit(step_id, c.function_name, n)
             continue
         args = c.arguments if isinstance(c.arguments, dict) else {}
         text = next((args[k] for k in COMMAND_KEYS if isinstance(args.get(k), str)), "")
         if SHELL_EDIT.search(text):
-            yield Edit(step_id, "shell")
+            yield Edit(step_id, "shell", n)
 
 
 def read_only(command: str) -> bool:
     """True when every command in a shell pipeline or list only reads or prints."""
     parts = [p.strip() for p in re.split(r"\|\||&&|[|;\n]", command) if p.strip()]
     return bool(parts) and all(p.split()[0] in READ_ONLY for p in parts)
+
+
+RUNS_CODE = re.compile(r"(?:^|[;&|(\s])(?:python3?(?!\s+-\s*<<\s*['\"]?\w+['\"]?\s*$)|node|deno|bun|Rscript|ruby|julia|php|java|"
+                       r"bash\s+\S|sh\s+\S|pytest|py\.test|make|cmake|ctest|cargo|go\s+(?:run|test|build)|npm|npx|yarn|pnpm|"
+                       r"gcc|g\+\+|clang|rustc|javac|mvn|gradle|curl|wget|\./[\w./-]+|/app/[\w./-]+\.(?:sh|py|out|bin))\b", re.M)
+
+
+def runs_code(command: str) -> bool:
+    """True when a command executes code: an interpreter, a build or test tool, a request, or a local program."""
+    return bool(RUNS_CODE.search(command))
 
 
 def final_message(t: Trajectory) -> str:

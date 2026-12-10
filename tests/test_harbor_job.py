@@ -85,3 +85,13 @@ def test_unloadable_trajectory_is_skipped_with_a_warning(tmp_path, capsys):
     trial(job, "build-x__BBB", 0.0)
     assert [p.stem for p in convert(job, "harbor-job", tmp_path / "atif")] == ["build-x__BBB"]
     assert "build-x__AAA" in capsys.readouterr().err
+
+
+def test_agent_label_falls_back_to_the_trajectory_model(tmp_path):
+    job = tmp_path / "job"
+    d = trial(job, "build-x__AAA", 1.0)
+    r = json.loads((d / "result.json").read_text())
+    r["agent_info"] = {"name": "nexau"}
+    (d / "result.json").write_text(json.dumps(r))
+    [p] = convert(job, "harbor-job", tmp_path / "atif")
+    assert atif.load(p).extra["harbor"]["agent"] == "nexau/openai/glm-5"

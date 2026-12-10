@@ -27,7 +27,7 @@ def _reward(trial: Path, result: dict) -> float | None:
 
 def _agent(result: dict, t: Trajectory) -> str:
     info = result.get("agent_info") or {}
-    model = (info.get("model_info") or {}).get("name")
+    model = (info.get("model_info") or {}).get("name") or t.agent.model_name
     if info.get("name"):
         return f"{info['name']}/{model}" if model else info["name"]
     return f"{t.agent.name}/{t.agent.model_name}" if t.agent.model_name else t.agent.name

@@ -61,3 +61,17 @@ def test_fill_prompt_final_message_without_rendering_the_trajectory():
     p = runtime.fill_prompt("Mode {mode}: {description}\nLast: {final_message}", "m", "desc", t())
     assert p == "Mode m: desc\nLast: All done, tests pass."
     assert "task" in runtime.fill_prompt("{trajectory}", "m", "d", t())
+
+
+def test_calls_are_ordered_within_a_step_and_runs_code_is_detected():
+    tr = Trajectory.model_validate({"schema_version": "ATIF-v1.5", "session_id": "s", "agent": {"name": "a", "version": "1"}, "steps": [
+        {"step_id": 1, "source": "user", "message": "task"},
+        {"step_id": 2, "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "a", "function_name": "bash_command", "arguments": {"keystrokes": "cat > x.R <<'EOF'\nf <- 1\nEOF\n"}},
+                        {"tool_call_id": "b", "function_name": "bash_command", "arguments": {"keystrokes": "Rscript x.R\n"}}]}]})
+    [edit] = list(toolcalls.edits(tr))
+    [_, run] = list(toolcalls.commands(tr))
+    assert run.index > edit.index
+    assert toolcalls.runs_code("rm -f out.txt; Rscript - <<'EOF'\nx\nEOF")
+    assert toolcalls.runs_code("./build/app --check") and toolcalls.runs_code("python3 -m pytest")
+    assert not toolcalls.runs_code("cat > a.py <<'EOF'\nprint(1)\nEOF") and not toolcalls.runs_code("ls -la")
