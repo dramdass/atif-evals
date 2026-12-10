@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-const DEFAULT_CMD = "uvx --from git+https://github.com/dramdass/atif-evals@v0.1.0 atif-evals";
+const DEFAULT_CMD = "uvx --from git+https://github.com/dramdass/atif-evals@v0.1.1 atif-evals";
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_shutdown", async (_event, ctx) => {

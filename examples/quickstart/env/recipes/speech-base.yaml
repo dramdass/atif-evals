@@ -1,0 +1,4 @@
+model: speech-base
+serving:
+  batch: 8
+  max_tokens: 4096

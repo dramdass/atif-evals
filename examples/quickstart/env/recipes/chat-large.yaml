@@ -1,0 +1,4 @@
+model: chat-large
+serving:
+  batch: 8
+  max_tokens: 4096

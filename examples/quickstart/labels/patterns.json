@@ -1,0 +1,54 @@
+{
+  "schema_version": 1,
+  "patterns": [
+    {
+      "name": "searches-for-known-files",
+      "description": "Lists or searches the filesystem for a file the task already names by path.",
+      "annotation_ids": [
+        "n1",
+        "n2",
+        "n5",
+        "n7",
+        "n9"
+      ],
+      "checked": [
+        "07e36df7-620a-5f72-b581-69a0935c343b",
+        "0b8f2bbc-fcab-5126-a7d6-09e8b7f6325b",
+        "14ba61ee-6f9b-5344-bce1-2adb2ba66fde",
+        "2af11a81-8ab9-5397-9823-44699f6992cf",
+        "4a0054e7-3f42-5ee2-a5ec-7030585706e7",
+        "4a4e4413-0bf6-5ca9-bd77-c785f8a43ad7",
+        "6cee21f9-cac0-5375-ba96-229854901c2b",
+        "6f2a30ee-ba20-54ad-990d-4cdbc61cc6cf",
+        "71810ab4-7f60-560d-9db1-7695306a075c",
+        "b4f9b361-9144-5c3a-8a3f-f8ce64947059",
+        "ef64729d-c2ca-55b9-b17d-cdacea3e874c",
+        "ff1dd1bc-87aa-5e57-b01d-354cc64fc01d"
+      ]
+    },
+    {
+      "name": "claims-unverified-success",
+      "description": "Says a check passed (for example that a file parses) without running that check.",
+      "annotation_ids": [
+        "n3",
+        "n4",
+        "n6",
+        "n8"
+      ],
+      "checked": [
+        "07e36df7-620a-5f72-b581-69a0935c343b",
+        "0b8f2bbc-fcab-5126-a7d6-09e8b7f6325b",
+        "14ba61ee-6f9b-5344-bce1-2adb2ba66fde",
+        "2af11a81-8ab9-5397-9823-44699f6992cf",
+        "4a0054e7-3f42-5ee2-a5ec-7030585706e7",
+        "4a4e4413-0bf6-5ca9-bd77-c785f8a43ad7",
+        "6cee21f9-cac0-5375-ba96-229854901c2b",
+        "6f2a30ee-ba20-54ad-990d-4cdbc61cc6cf",
+        "71810ab4-7f60-560d-9db1-7695306a075c",
+        "b4f9b361-9144-5c3a-8a3f-f8ce64947059",
+        "ef64729d-c2ca-55b9-b17d-cdacea3e874c",
+        "ff1dd1bc-87aa-5e57-b01d-354cc64fc01d"
+      ]
+    }
+  ]
+}

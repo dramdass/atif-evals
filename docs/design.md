@@ -78,7 +78,7 @@ code points. For a value that isn't a string, such as
 `tool_calls[0].arguments`, they count into its JSON serialization with sorted
 keys, two-space indent and unescaped Unicode, which is also how the app
 renders it. When a re-run of `convert` moves text, `check` re-anchors a note
-by its quote within the same step and reports the notes it can't place.
+by its quote, first in its own field and then anywhere in the trajectory, and reports the notes it can't place.
 
 Both files record a `schema_version`.
 

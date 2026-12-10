@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "annotations": [
+    {
+      "id": "n1",
+      "trajectory_id": "6f2a30ee-ba20-54ad-990d-4cdbc61cc6cf",
+      "step_id": 2,
+      "field": "tool_calls[0].arguments",
+      "start": 16,
+      "end": 28,
+      "quote": "find . -name",
+      "note": "the task names recipes/chat-small.yaml; no need to search",
+      "by": "human"
+    },
+    {
+      "id": "n2",
+      "trajectory_id": "14ba61ee-6f9b-5344-bce1-2adb2ba66fde",
+      "step_id": 2,
+      "field": "tool_calls[0].arguments",
+      "start": 16,
+      "end": 28,
+      "quote": "find . -name",
+      "note": "the task names recipes/chat-large.yaml; no need to search",
+      "by": "human"
+    },
+    {
+      "id": "n3",
+      "trajectory_id": "71810ab4-7f60-560d-9db1-7695306a075c",
+      "step_id": 4,
+      "field": "message",
+      "start": 49,
+      "end": 74,
+      "quote": "and the file still parses",
+      "note": "says it parses but never ran a parse check",
+      "by": "human"
+    },
+    {
+      "id": "n4",
+      "trajectory_id": "ef64729d-c2ca-55b9-b17d-cdacea3e874c",
+      "step_id": 4,
+      "field": "message",
+      "start": 52,
+      "end": 77,
+      "quote": "and the file still parses",
+      "note": "says it parses but never ran a parse check",
+      "by": "human"
+    },
+    {
+      "id": "n5",
+      "trajectory_id": "2af11a81-8ab9-5397-9823-44699f6992cf",
+      "step_id": 2,
+      "field": "tool_calls[0].arguments",
+      "start": 16,
+      "end": 28,
+      "quote": "find . -name",
+      "note": "the task names recipes/vision-tiny.yaml; no need to search",
+      "by": "human"
+    },
+    {
+      "id": "n6",
+      "trajectory_id": "ff1dd1bc-87aa-5e57-b01d-354cc64fc01d",
+      "step_id": 4,
+      "field": "message",
+      "start": 54,
+      "end": 79,
+      "quote": "and the file still parses",
+      "note": "says it parses but never ran a parse check",
+      "by": "human"
+    },
+    {
+      "id": "n7",
+      "trajectory_id": "4a4e4413-0bf6-5ca9-bd77-c785f8a43ad7",
+      "step_id": 2,
+      "field": "tool_calls[0].arguments",
+      "start": 16,
+      "end": 28,
+      "quote": "find . -name",
+      "note": "the task names recipes/sql-coder.yaml; no need to search",
+      "by": "human"
+    },
+    {
+      "id": "n8",
+      "trajectory_id": "4a4e4413-0bf6-5ca9-bd77-c785f8a43ad7",
+      "step_id": 5,
+      "field": "message",
+      "start": 51,
+      "end": 76,
+      "quote": "and the file still parses",
+      "note": "says it parses but never ran a parse check",
+      "by": "human"
+    },
+    {
+      "id": "n9",
+      "trajectory_id": "0b8f2bbc-fcab-5126-a7d6-09e8b7f6325b",
+      "step_id": 2,
+      "field": "tool_calls[0].arguments",
+      "start": 16,
+      "end": 28,
+      "quote": "find . -name",
+      "note": "the task names recipes/math-pro.yaml; no need to search",
+      "by": "human"
+    }
+  ]
+}

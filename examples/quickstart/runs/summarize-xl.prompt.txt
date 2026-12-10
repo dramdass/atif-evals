@@ -1,0 +1,1 @@
+Raise the batch size in recipes/summarize-xl.yaml from 8 to 16, then confirm the file still parses.

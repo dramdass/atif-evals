@@ -1,0 +1,4 @@
+model: code-7b
+serving:
+  batch: 8
+  max_tokens: 4096
