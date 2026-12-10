@@ -1,0 +1,12 @@
+{
+  "name": "atif-evals",
+  "owner": {"name": "Dennis Ramdass"},
+  "metadata": {"description": "ATIF trajectories to calibrated evals and benchmarks"},
+  "plugins": [
+    {
+      "name": "atif-evals",
+      "source": "./",
+      "description": "Get agent runs into ATIF, and turn them into calibrated evals and benchmarks."
+    }
+  ]
+}

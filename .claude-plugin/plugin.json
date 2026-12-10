@@ -1,0 +1,9 @@
+{
+  "name": "atif-evals",
+  "version": "0.1.0",
+  "description": "Get agent runs into ATIF, and turn them into calibrated evals and benchmarks. Works with the ai-evals-course evals skills.",
+  "author": {"name": "Dennis Ramdass"},
+  "repository": "https://github.com/dramdass/atif-evals",
+  "license": "MIT",
+  "keywords": ["evals", "atif", "harbor", "inspect", "agents", "trajectories"]
+}
