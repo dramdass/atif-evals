@@ -19,7 +19,7 @@
 - Judge rendering cuts each observation result over 4000 characters to its first 2000 and last 2000, joined by `\n… [N chars cut] …\n`.
 - Corrected rate: `(observed + TNR - 1) / (TPR + TNR - 1)`, clipped to [0, 1], omitted when `TPR + TNR <= 1` or when the grader model or a prompt/check hash differs from `calibration.json`.
 - Every generated file records the atif-evals version. Label files carry `"schema_version": 1`.
-- Markdown in the repo passes `vale --config ~/.config/vale-ai-tells/.vale.ini`.
+- `README.md`, `docs/design.md`, `harnesses/README.md` and `skills/**/SKILL.md` pass `vale --config ~/.config/vale-ai-tells/.vale.ini`. Plans under `docs/superpowers/` are exempt.
 
 ## Review Focus
 
@@ -173,7 +173,7 @@ Start from the prototype at `~/work/error-discovery/{server.py,app.html}` (not i
 ### Task 10: Plugin, skill, README and end-to-end run
 
 **Files:**
-- Create: `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `skills/atif-evals/SKILL.md`, `README.md`, `LICENSE` (MIT), `tests/test_e2e.py`, `.github/workflows/ci.yml` (pytest and Vale)
+- Create: `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `skills/atif-evals/SKILL.md`, `README.md`, `LICENSE` (MIT), `tests/test_e2e.py`, `.github/workflows/ci.yml` (pytest, and Vale on the files Global Constraints names)
 
 **Interfaces:**
 - Consumes: every CLI command.
@@ -182,5 +182,5 @@ Start from the prototype at `~/work/error-discovery/{server.py,app.html}` (not i
 - [ ] **Step 1: Write failing test** `test_e2e`: synthetic stream fixture → `convert` → fixture labels → `check` → `build` → code check → `inspect eval` with `mockllm/model` → `calibrate --split test` → `harbor` writes tasks. Each stage exits 0, and the outputs exist.
 - [ ] **Step 2: Run** it. Expected: FAIL.
 - [ ] **Step 3: Write** the plugin files, skill, README and CI.
-- [ ] **Step 4: Run** `uv run pytest -v` and Vale on every markdown file. Expected: all pass, 0 Vale errors. Install the plugin locally (`claude plugin marketplace add ./` then `claude plugin install atif-evals@atif-evals`) and confirm the skill lists.
+- [ ] **Step 4: Run** `uv run pytest -v` and Vale on the files Global Constraints names. Expected: all pass, 0 Vale errors. Install the plugin locally (`claude plugin marketplace add ./` then `claude plugin install atif-evals@atif-evals`) and confirm the skill lists.
 - [ ] **Step 5: Commit** `feat: plugin, skill and docs`, tag `v0.1.0`.
