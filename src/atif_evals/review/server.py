@@ -80,6 +80,9 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
 
         def do_POST(self):
             p = self.path.split("?")[0]
+            # Browsers can't send application/json cross-origin without a preflight we never answer.
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                return self.send(415, {"error": "Content-Type must be application/json"})
             body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
             if p == "/api/samples":
                 cur = read("samples") or []
@@ -87,6 +90,9 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
             elif p in ("/api/annotations", "/api/patterns"):
                 if not isinstance(body, dict) or body.get("schema_version") != SCHEMA_VERSION:
                     return self.send(400, {"error": f"needs schema_version {SCHEMA_VERSION}"})
+                unknown = sorted({a.get("trajectory_id") for a in body.get("annotations", [])} - set(trajs))
+                if unknown:
+                    return self.send(400, {"error": f"notes for trajectories not in this directory: {unknown[:5]}"})
                 write(p.rsplit("/", 1)[1], body)
             elif p == "/api/suggestions":
                 cur = {s["id"]: s for s in read("suggestions")}

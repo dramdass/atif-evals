@@ -53,13 +53,32 @@ def load_dir(d: Path) -> dict[str, tuple[Path, Trajectory]]:
     return out
 
 
-def canonical(v: Any) -> str:
-    """The text a field shows: strings as-is, anything else as canonical JSON."""
-    if isinstance(v, str):
-        return v
+def _plain(v: Any) -> Any:
     if hasattr(v, "model_dump"):
-        v = v.model_dump(mode="json", exclude_none=True)
-    return json.dumps(v, sort_keys=True, indent=2, ensure_ascii=False)
+        return v.model_dump(mode="json", exclude_none=True)
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    return v
+
+
+def _text_parts(v: Any) -> str | None:
+    """Multimodal content: the text parts joined, when every part is text."""
+    if isinstance(v, list) and v and all(isinstance(p, dict) and p.get("type") == "text" for p in v):
+        return "\n".join(p.get("text", "") for p in v)
+    return None
+
+
+def canonical(v: Any) -> str:
+    """The text a field shows: strings as-is, anything else as canonical JSON.
+
+    Line endings become \n and NULs are dropped, matching what a browser shows.
+    """
+    if not isinstance(v, str):
+        v = _plain(v)
+        v = _text_parts(v) or json.dumps(v, sort_keys=True, indent=2, ensure_ascii=False)
+    return v.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
 
 
 _PART = re.compile(r"([A-Za-z_]+)(?:\[(\d+)\])?")

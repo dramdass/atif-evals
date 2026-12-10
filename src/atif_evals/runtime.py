@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import importlib.util
 import json
 import re
@@ -73,7 +74,7 @@ def _load_check(path: Path):
 
 
 def _verdict_from_judge(text: str) -> Verdict:
-    last = next((l.strip().upper() for l in reversed(text.splitlines()) if l.strip()), "")
+    last = next((re.sub(r"[^A-Z]", "", l.upper()) for l in reversed(text.splitlines()) if l.strip()), "")
     if last.startswith("FAIL"):
         return Verdict(True, text)
     if last.startswith("PASS"):
@@ -96,7 +97,8 @@ def mode_scorer(mode: str, description: str, base: Path):
             if check:
                 v = check(t)
             else:
-                prompt = template.format(mode=mode, description=description, trajectory=render(t))
+                prompt = (template.replace("{mode}", mode).replace("{description}", description)
+                          .replace("{trajectory}", render(t)))
                 out = await get_model(role="grader").generate(prompt)
                 v = _verdict_from_judge(out.completion)
             labeled = json.loads(target.text or "{}").get(mode) if target.text else None
@@ -110,6 +112,9 @@ def mode_scorer(mode: str, description: str, base: Path):
 def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
     if trajectories:
         src = Path(trajectories)
+        if not src.is_absolute():
+            # inspect eval runs the task from its own folder; PWD still names the caller's
+            src = Path(os.environ.get("PWD", ".")) / src
         files = sorted(src.glob("*.json")) if src.is_dir() else [src]
         out = []
         for f in files:

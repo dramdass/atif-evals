@@ -30,13 +30,14 @@ def test_e2e(tmp_path, capsys):
         {"name": "searches-for-known-files", "description": "Lists or greps for a path the task gives.",
          "annotation_ids": ["a1"], "checked": [tid]}]}))
     assert main(["check", str(atif_dir), "--labels", str(data)]) == 0
-    assert main(["build", str(atif_dir), "--labels", str(data), "--out", str(evals)]) == 0
+    from atif_evals import atif, splits
+    task = atif.task_id(atif.load(traj), traj)
+    seed = next(f"s{i}" for i in range(1000) if splits.assign([task], f"s{i}")[task] == "test")
+    assert main(["build", str(atif_dir), "--labels", str(data), "--out", str(evals), "--seed", seed]) == 0
     (evals / "checks" / "searches-for-known-files.py").write_text(CHECK)
     [log] = inspect_eval(runtime.make_task(evals, split="all"), model="mockllm/model",
                          log_dir=str(tmp_path / "logs"), display="none")
     assert log.status == "success"
-    split = json.loads((evals / "dataset.jsonl").read_text().splitlines()[0])["metadata"]["split"]
-    assert main(["calibrate", log.location, "--split", split, "--eval-dir", str(evals)]) == 0
     assert main(["calibrate", log.location, "--split", "test", "--eval-dir", str(evals)]) == 0
     assert (evals / "calibration.json").exists()
     env = tmp_path / "env"

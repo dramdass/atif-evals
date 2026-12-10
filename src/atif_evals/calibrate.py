@@ -59,6 +59,8 @@ def corrected(observed: float, tpr: float | None, tnr: float | None) -> float | 
 
 def calibrate(log_path, base: Path, split: str) -> dict[str, ModeRates]:
     r = rates(log_path, split)
+    if split == "test" and not any(v.tp + v.fn + v.tn + v.fp for v in r.values()):
+        raise ValueError(f"{log_path} has no labeled test samples; calibration.json left unchanged")
     if split == "test":
         log = read_eval_log(str(log_path), header_only=True)
         hashes = {name: (sc.metadata or {}).get("hash") for _, name, sc in _scores(log_path)}

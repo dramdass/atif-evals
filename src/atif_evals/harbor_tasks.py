@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
 
 from . import __version__, atif
 
+SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 BUNDLE = ["task.py", "modes.json", "calibration.json", "checks", "prompts"]
 VERIFIER_IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm"
 TEST_SH = Path(__file__).parent / "templates" / "harbor" / "test.sh"
@@ -52,16 +54,22 @@ def write_tasks(atif_dir: Path, eval_dir: Path, env: Path, out: Path) -> list[Pa
             print(f"skipping {p.name}: no user step to use as the task instruction", file=sys.stderr)
             continue
         first.setdefault(tid, text)
+    shared_skip = {x.name for x in env.iterdir() if x.is_dir() and x.name in first}
     written = []
     for tid, text in sorted(first.items()):
+        if not SAFE_ID.fullmatch(tid):
+            raise ValueError(f"task id {tid!r} can't be a directory name; use letters, digits, '.', '_' or '-'")
         d = out / tid
         if d.exists():
             shutil.rmtree(d)
         (d / "tests" / "eval").mkdir(parents=True)
         (d / "instruction.md").write_text(text.rstrip() + "\n")
         (d / "task.toml").write_text(_toml(tid, grader))
-        shutil.copytree(env / tid if (env / tid).is_dir() else env, d / "environment",
-                        ignore=shutil.ignore_patterns(*(x.name for x in env.iterdir() if x.is_dir())))
+        if (env / tid).is_dir():
+            shutil.copytree(env / tid, d / "environment")
+        else:  # the shared environment, minus other tasks' own environments
+            shutil.copytree(env, d / "environment",
+                            ignore=lambda dirpath, names: shared_skip & set(names) if Path(dirpath) == env else set())
         for name in BUNDLE:
             src = eval_dir / name
             if src.is_dir():

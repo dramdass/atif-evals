@@ -84,7 +84,8 @@ function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';cl
 async function get(p){return (await fetch(p,{cache:'no-store'})).json()}
 async function post(p,b){return fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})}
 const notes=()=>S.ann.annotations;
-function saveAnn(){localStorage.setItem('atif-ann',JSON.stringify(S.ann));post('/api/annotations',S.ann);stat()}
+const KEY=()=>'atif-ann:'+S.samples.map(r=>r.id).sort().join(',').slice(0,500);
+function saveAnn(){localStorage.setItem(KEY(),JSON.stringify(S.ann));post('/api/annotations',S.ann);stat()}
 const rec=()=>S.samples[S.cur];
 function stat(){const done=new Set(notes().map(a=>a.trajectory_id));$('#stat').textContent=`${notes().length} notes · ${done.size}/${S.samples.length} traces with notes · ${S.sugg.filter(s=>s.status==='pending').length} suggestions pending`;fillPick()}
 function fillPick(){const done=new Set(notes().map(a=>a.trajectory_id));$('#pick').innerHTML=S.samples.map((r,i)=>`<option value="${i}" ${i===S.cur?'selected':''}>${done.has(r.id)?'✓ ':''}${i+1}. ${esc(r.id)}</option>`).join('')}
@@ -192,9 +193,10 @@ async function poll(first){const [sm,sg,pt,gr]=await Promise.all([get('/api/samp
   S.samples=sm;S.sugg=sg;S.pat=pt;S.graph=gr;
   if(!first){if(newS>0)toast(`${newS} trajectories added to the sample`);if(newP>oldP)toast(`${newP-oldP} new agent suggestions`)}
   if(changed&&!first&&!S.pending&&!getSelection().toString())render();stat()}
-(async()=>{S.ann=await get('/api/annotations');
-  if(!notes().length){const bk=JSON.parse(localStorage.getItem('atif-ann')||'null');if(bk&&bk.annotations?.length){S.ann=bk;saveAnn();toast('Restored notes from local backup')}}
-  await poll(true);show('content');setInterval(poll,5000)})();
+(async()=>{S.ann=await get('/api/annotations');await poll(true);
+  if(!notes().length){const bk=JSON.parse(localStorage.getItem(KEY())||'null'),ids=new Set(S.samples.map(r=>r.id));
+    const mine=(bk?.annotations||[]).filter(a=>ids.has(a.trajectory_id));if(mine.length){S.ann={schema_version:1,annotations:mine};saveAnn();toast('Restored notes from local backup')}}
+  show('content');setInterval(poll,5000)})();
 </script>
 </body>
 </html>
