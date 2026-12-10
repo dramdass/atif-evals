@@ -1,0 +1,226 @@
+{
+ "resourceSpans": [
+  {
+   "resource": {
+    "attributes": []
+   },
+   "scopeSpans": [
+    {
+     "spans": [
+      {
+       "traceId": "aaaa",
+       "spanId": "s3",
+       "parentSpanId": "s0",
+       "name": "llm",
+       "startTimeUnixNano": "30",
+       "endTimeUnixNano": "31",
+       "attributes": [
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "LLM"
+         }
+        },
+        {
+         "key": "llm.model_name",
+         "value": {
+          "stringValue": "demo-model"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.role",
+         "value": {
+          "stringValue": "assistant"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.content",
+         "value": {
+          "stringValue": "Raise batch to 16."
+         }
+        }
+       ]
+      },
+      {
+       "traceId": "aaaa",
+       "spanId": "s1",
+       "parentSpanId": "s0",
+       "name": "llm",
+       "startTimeUnixNano": "10",
+       "endTimeUnixNano": "11",
+       "attributes": [
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "LLM"
+         }
+        },
+        {
+         "key": "llm.model_name",
+         "value": {
+          "stringValue": "demo-model"
+         }
+        },
+        {
+         "key": "llm.input_messages.0.message.role",
+         "value": {
+          "stringValue": "system"
+         }
+        },
+        {
+         "key": "llm.input_messages.0.message.content",
+         "value": {
+          "stringValue": "You tune recipes."
+         }
+        },
+        {
+         "key": "llm.input_messages.1.message.role",
+         "value": {
+          "stringValue": "user"
+         }
+        },
+        {
+         "key": "llm.input_messages.1.message.content",
+         "value": {
+          "stringValue": "Tune recipe.yaml for throughput."
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.role",
+         "value": {
+          "stringValue": "assistant"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.content",
+         "value": {
+          "stringValue": "Reading it."
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.0.tool_call.id",
+         "value": {
+          "stringValue": "c1"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.0.tool_call.function.name",
+         "value": {
+          "stringValue": "read_file"
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.tool_calls.0.tool_call.function.arguments",
+         "value": {
+          "stringValue": "{\"path\": \"recipe.yaml\"}"
+         }
+        }
+       ]
+      },
+      {
+       "traceId": "bbbb",
+       "spanId": "t1",
+       "parentSpanId": "",
+       "name": "llm",
+       "startTimeUnixNano": "5",
+       "endTimeUnixNano": "6",
+       "attributes": [
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "LLM"
+         }
+        },
+        {
+         "key": "llm.input_messages.0.message.role",
+         "value": {
+          "stringValue": "user"
+         }
+        },
+        {
+         "key": "llm.input_messages.0.message.content",
+         "value": {
+          "stringValue": "Other task."
+         }
+        },
+        {
+         "key": "llm.output_messages.0.message.content",
+         "value": {
+          "stringValue": "Done."
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "resource": {
+    "attributes": []
+   },
+   "scopeSpans": [
+    {
+     "spans": [
+      {
+       "traceId": "aaaa",
+       "spanId": "s0",
+       "parentSpanId": "",
+       "name": "agent",
+       "startTimeUnixNano": "0",
+       "endTimeUnixNano": "1",
+       "attributes": [
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "AGENT"
+         }
+        }
+       ]
+      },
+      {
+       "traceId": "aaaa",
+       "spanId": "s2",
+       "parentSpanId": "s0",
+       "name": "read_file",
+       "startTimeUnixNano": "20",
+       "endTimeUnixNano": "21",
+       "attributes": [
+        {
+         "key": "openinference.span.kind",
+         "value": {
+          "stringValue": "TOOL"
+         }
+        },
+        {
+         "key": "tool.name",
+         "value": {
+          "stringValue": "read_file"
+         }
+        },
+        {
+         "key": "tool_call.id",
+         "value": {
+          "stringValue": "c1"
+         }
+        },
+        {
+         "key": "input.value",
+         "value": {
+          "stringValue": "{\"path\": \"recipe.yaml\"}"
+         }
+        },
+        {
+         "key": "output.value",
+         "value": {
+          "stringValue": "batch: 8"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
