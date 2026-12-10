@@ -55,6 +55,31 @@ def _convert(sub):
     p.set_defaults(run=run)
 
 
+@command("check")
+def _check(sub):
+    p = sub.add_parser("check", help="validate labels and count them per failure mode")
+    p.add_argument("dir", type=Path, help="directory of ATIF files")
+    p.add_argument("--labels", type=Path, default=Path("error_discovery_data"))
+
+    def run(a):
+        from . import labels
+        try:
+            ls = labels.load_labels(a.labels)
+            trajs = atif.load_dir(a.dir)
+        except (labels.LabelError, atif.AtifError) as e:
+            print(e, file=sys.stderr)
+            return 1
+        placed, unplaced = labels.resolve(ls, trajs)
+        for u in unplaced:
+            print(f"note {u.id} on {u.trajectory_id}: quote not found: {u.quote[:60]!r}", file=sys.stderr)
+        c = labels.counts(labels.label_matrix(ls, placed, trajs))
+        print(f"{'mode':<40} {'positive':>8} {'negative':>8} {'unlabeled':>9}")
+        for m, n in c.items():
+            print(f"{m:<40} {n['positive']:>8} {n['negative']:>8} {n['unlabeled']:>9}")
+        return 1 if unplaced else 0
+    p.set_defaults(run=run)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="atif-evals")
     sub = ap.add_subparsers(required=True)

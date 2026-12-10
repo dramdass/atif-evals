@@ -1,0 +1,110 @@
+"""Review labels: notes anchored in ATIF trajectories, grouped into failure modes."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from pydantic import BaseModel, ValidationError
+
+from . import atif
+
+SCHEMA_VERSION = 1
+
+
+class LabelError(Exception):
+    pass
+
+
+class Annotation(BaseModel):
+    id: str
+    trajectory_id: str
+    step_id: int
+    field: str
+    start: int
+    end: int
+    quote: str
+    note: str = ""
+    by: str | None = None
+
+
+class Pattern(BaseModel):
+    name: str
+    description: str = ""
+    annotation_ids: list[str] = []
+    checked: list[str] = []
+
+
+class LabelSet(BaseModel):
+    annotations: list[Annotation]
+    patterns: list[Pattern]
+
+
+def _read(path: Path, key: str) -> list:
+    try:
+        doc = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        raise LabelError(f"{path}: {e}") from e
+    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+        raise LabelError(f"{path}: needs \"schema_version\": {SCHEMA_VERSION}")
+    return doc.get(key, [])
+
+
+def load_labels(d: Path) -> LabelSet:
+    d = Path(d)
+    try:
+        return LabelSet(annotations=_read(d / "annotations.json", "annotations"),
+                        patterns=_read(d / "patterns.json", "patterns"))
+    except ValidationError as e:
+        raise LabelError(f"{d}: {e}") from e
+
+
+def _place(a: Annotation, t) -> Annotation | None:
+    """Return the annotation with an anchor that resolves to its quote, or None."""
+    by_id = {s.step_id: s for s in t.steps}
+    step = by_id.get(a.step_id)
+    if step is not None:
+        try:
+            text = atif.field_text(step, a.field)
+        except (KeyError, IndexError, AttributeError):
+            text = None
+        if text is not None:
+            if text[a.start:a.end] == a.quote:
+                return a
+            i = text.find(a.quote)
+            if i >= 0:
+                return a.model_copy(update={"start": i, "end": i + len(a.quote)})
+    for s in t.steps:
+        for f in atif.string_fields(s):
+            i = atif.field_text(s, f).find(a.quote)
+            if i >= 0:
+                return a.model_copy(update={"step_id": s.step_id, "field": f, "start": i, "end": i + len(a.quote)})
+    return None
+
+
+def resolve(ls: LabelSet, trajs: dict) -> tuple[list[Annotation], list[Annotation]]:
+    placed, unplaced = [], []
+    for a in ls.annotations:
+        p = _place(a, trajs[a.trajectory_id][1]) if a.trajectory_id in trajs and a.quote else None
+        (placed if p else unplaced).append(p or a)
+    return placed, unplaced
+
+
+def label_matrix(ls: LabelSet, placed: list[Annotation], trajs: dict) -> dict[str, dict[str, bool | None]]:
+    """trajectory id -> mode -> True (failure present), False (checked, no note) or None (unlabeled)."""
+    on = {a.id: a.trajectory_id for a in placed}
+    out: dict[str, dict[str, bool | None]] = {tid: {} for tid in trajs}
+    for p in ls.patterns:
+        hit = {on[i] for i in p.annotation_ids if i in on}
+        checked = set(p.checked)
+        for tid in trajs:
+            out[tid][p.name] = True if tid in hit else (False if tid in checked else None)
+    return out
+
+
+def counts(matrix: dict[str, dict[str, bool | None]]) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = {}
+    for modes in matrix.values():
+        for m, v in modes.items():
+            c = out.setdefault(m, {"positive": 0, "negative": 0, "unlabeled": 0})
+            c["positive" if v is True else "negative" if v is False else "unlabeled"] += 1
+    return out
