@@ -134,10 +134,11 @@ def _breakdown(sub):
     p.add_argument("--by", default="agent", help="sample metadata field to group by")
     p.add_argument("--outcome", choices=["all", "failed", "passed"], default="all",
                    help="only runs the verifier failed or passed")
+    p.add_argument("--given", metavar="MODE", help="only runs where this mode was flagged")
 
     def run(a):
         from .breakdown import breakdown, format_rows
-        print(format_rows(breakdown(a.log, a.eval_dir / "calibration.json", by=a.by, outcome=a.outcome)))
+        print(format_rows(breakdown(a.log, a.eval_dir / "calibration.json", by=a.by, outcome=a.outcome, given=a.given)))
         return 0
     p.set_defaults(run=run)
 

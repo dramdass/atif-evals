@@ -82,6 +82,18 @@ def _verdict_from_judge(text: str) -> Verdict:
     raise ValueError(f"judge answered neither PASS nor FAIL: {last[:80]!r}")
 
 
+def fill_prompt(template: str, mode: str, description: str, t) -> str:
+    """Fill a judge prompt. Only placeholders the template uses are computed: {trajectory} renders
+    the whole run, {final_message} is just the agent's last message."""
+    from . import toolcalls
+    out = template.replace("{mode}", mode).replace("{description}", description)
+    if "{final_message}" in out:
+        out = out.replace("{final_message}", toolcalls.final_message(t))
+    if "{trajectory}" in out:
+        out = out.replace("{trajectory}", render(t))
+    return out
+
+
 def mode_scorer(mode: str, description: str, base: Path):
     check_file, prompt_file = base / "checks" / f"{mode}.py", base / "prompts" / f"{mode}.md"
     kind, impl_file = ("check", check_file) if check_file.exists() else ("judge", prompt_file)
@@ -97,8 +109,7 @@ def mode_scorer(mode: str, description: str, base: Path):
             if check:
                 v = check(t)
             else:
-                prompt = (template.replace("{mode}", mode).replace("{description}", description)
-                          .replace("{trajectory}", render(t)))
+                prompt = fill_prompt(template, mode, description, t)
                 out = await get_model(role="grader").generate(prompt)
                 v = _verdict_from_judge(out.completion)
             labeled = json.loads(target.text or "{}").get(mode) if target.text else None

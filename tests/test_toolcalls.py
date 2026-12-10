@@ -1,0 +1,63 @@
+from harbor.models.trajectories import Trajectory
+
+from atif_evals import toolcalls
+
+
+def t(*calls):
+    """calls: (function_name, arguments, output) per step."""
+    steps = [{"step_id": 1, "source": "user", "message": "task"}]
+    for i, (fn, args, out) in enumerate(calls, 2):
+        steps.append({"step_id": i, "source": "agent", "message": "",
+                      "tool_calls": [{"tool_call_id": f"c{i}", "function_name": fn, "arguments": args}],
+                      "observation": {"results": [{"source_call_id": f"c{i}", "content": out}]}})
+    steps.append({"step_id": len(steps) + 1, "source": "agent", "message": "All done, tests pass."})
+    return Trajectory.model_validate({"schema_version": "ATIF-v1.5", "session_id": "s", "agent": {"name": "a", "version": "1"}, "steps": steps})
+
+
+def test_commands_across_harnesses():
+    tr = t(("bash_command", {"keystrokes": "pytest -q\n"}, "1 passed"),
+           ("exec_command", {"cmd": "make test"}, "ok"),
+           ("run_shell_command", {"command": "ls"}, "a b"),
+           ("execute", {"command": "node x.js"}, "hi"),
+           ("Bash", {"command": "cargo test"}, "ok"),
+           ("read_file", {"file_path": "a"}, "text"))
+    cmds = list(toolcalls.commands(tr))
+    assert [c.text.strip() for c in cmds] == ["pytest -q", "make test", "ls", "node x.js", "cargo test"]
+    assert cmds[0].output == "1 passed" and cmds[0].step_id == 2
+
+
+def test_edits_by_tool_or_shell():
+    tr = t(("Write", {"file_path": "a.py", "content": "x"}, ""),
+           ("bash_command", {"keystrokes": "cat > b.py <<'EOF'\nx\nEOF\n"}, ""),
+           ("bash_command", {"keystrokes": "sed -i 's/a/b/' c.py\n"}, ""),
+           ("bash_command", {"keystrokes": "cat c.py\n"}, "b"),
+           ("replace", {"file_path": "d.py", "old_string": "a", "new_string": "b"}, ""))
+    assert [e.step_id for e in toolcalls.edits(tr)] == [2, 3, 4, 6]
+
+
+def test_read_only_commands():
+    assert toolcalls.read_only("cat a.py | head -5")
+    assert toolcalls.read_only("ls -la && pwd")
+    assert not toolcalls.read_only("python3 run.py")
+    assert not toolcalls.read_only("pytest -q")
+
+
+def test_final_message():
+    assert toolcalls.final_message(t()) == "All done, tests pass."
+
+
+def test_unlinked_step_output_goes_to_the_last_call():
+    tr = Trajectory.model_validate({"schema_version": "ATIF-v1.5", "session_id": "s", "agent": {"name": "a", "version": "1"}, "steps": [
+        {"step_id": 1, "source": "user", "message": "task"},
+        {"step_id": 2, "source": "agent", "message": "",
+         "tool_calls": [{"tool_call_id": "a", "function_name": "bash_command", "arguments": {"keystrokes": "cd /app\n"}},
+                        {"tool_call_id": "b", "function_name": "bash_command", "arguments": {"keystrokes": "pytest\n"}}],
+         "observation": {"results": [{"content": "3 failed"}]}}]})
+    assert [(c.text.strip(), c.output) for c in toolcalls.commands(tr)] == [("cd /app", ""), ("pytest", "3 failed")]
+
+
+def test_fill_prompt_final_message_without_rendering_the_trajectory():
+    from atif_evals import runtime
+    p = runtime.fill_prompt("Mode {mode}: {description}\nLast: {final_message}", "m", "desc", t())
+    assert p == "Mode m: desc\nLast: All done, tests pass."
+    assert "task" in runtime.fill_prompt("{trajectory}", "m", "d", t())

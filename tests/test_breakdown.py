@@ -83,3 +83,25 @@ def test_breakdown_cli(tmp_path, capsys):
     assert main(["breakdown", log, "--outcome", "failed"]) == 0
     out = capsys.readouterr().out
     assert "said-done" in out and "0.667" in out
+
+
+NO_CALLS = '''
+from atif_evals.runtime import Verdict
+
+def check(t):
+    none = not any(s.tool_calls for s in t.steps)
+    return Verdict(failed=none, explanation="no tool calls" if none else "has tool calls")
+'''
+
+
+def test_breakdown_given_another_mode(tmp_path):
+    log, ev = scored(tmp_path)
+    # rescore with a second mode
+    (ev / "modes.json").write_text(json.dumps({"modes": [{"name": "said-done", "description": "d"}, {"name": "no-calls", "description": "n"}]}))
+    (ev / "checks" / "no-calls.py").write_text(NO_CALLS)
+    [log] = inspect_eval(runtime.make_task(ev, trajectories=str(tmp_path / "atif")), model="mockllm/model",
+                         log_dir=str(tmp_path / "logs2"), display="none")
+    rows = breakdown.breakdown(log.location, given="said-done")
+    assert row(rows, "a", "no-calls")["n"] == 3 and row(rows, "a", "no-calls")["rate"] == 0.0
+    assert not [r for r in rows if r["mode"] == "said-done"]
+    assert not [r for r in rows if r["group"] == "b"]  # b never said done

@@ -30,7 +30,9 @@ def _ci(flags_by_task: dict[str, list[int]], n_boot: int, seed: int) -> tuple[fl
 
 
 def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outcome: str = "all",
-              n_boot: int = 1000, seed: int = 0) -> list[dict]:
+              given: str | None = None, n_boot: int = 1000, seed: int = 0) -> list[dict]:
+    """Rates per group and mode. outcome keeps only runs the verifier failed or passed; given keeps
+    only runs where that mode was flagged, so rates read as "of the runs that did <given>"."""
     log = read_eval_log(str(log_path))
     cal = json.loads(Path(calibration).read_text()) if calibration and Path(calibration).exists() else None
     grader = _grader(log)
@@ -42,8 +44,12 @@ def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outc
         failed = None if reward is None else reward < 1
         if outcome != "all" and (failed is None or failed != (outcome == "failed")):
             continue
+        if given and not (given in (s.scores or {}) and s.scores[given].value == 1):
+            continue
         group, task = str(md.get(by) or "unknown"), str(md.get("task_id") or s.id)
         for mode, sc in (s.scores or {}).items():
+            if mode == given:
+                continue
             flags[(group, mode)][task].append(1 if sc.value == 1 else 0)
             hashes[mode] = (sc.metadata or {}).get("hash")
         if outcome == "all" and failed is not None:
