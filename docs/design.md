@@ -32,14 +32,22 @@ scope. It serves people training models, not people evaluating agents.
 
 ## Into ATIF
 
-`atif-evals convert <input> --from <format>` writes one ATIF v1.8 file per
-trajectory. It reads Claude Code's `stream-json` output, OpenAI-style chat
-logs, Inspect eval logs, and OpenTelemetry spans that follow the
+`atif-evals convert <input> --from <format>` writes one ATIF file per
+trajectory. It reads Claude Code session transcripts and `stream-json`
+output, Pi and Codex session files, OpenAI-style chat logs, Inspect eval
+logs, and OpenTelemetry spans that follow the
 [OpenInference](https://github.com/Arize-ai/openinference) conventions, the
-inverse of Harbor's own `harbor-atif2otel`. Where Harbor already converts a
-format, the command calls Harbor's converter.
+inverse of Harbor's own `harbor-atif2otel`. For the harnesses Harbor runs, the
+command calls Harbor's converter. A `--prompt` file adds the first user step
+when the source doesn't record it, as with `claude -p`.
 
 `atif-evals validate <dir>` checks files against ATIF v1.0 through v1.8.
+
+Each harness writes a project's runs to its `atif/` directory as they end. The repo's `harnesses/` directory has one recipe per harness: a
+Claude Code `SessionEnd` hook that converts the hook's `transcript_path`, and
+a Pi extension in `~/.pi/agent/extensions/` that converts
+`ctx.sessionManager.getSessionFile()` on `session_shutdown`. Harnesses
+without a hook are converted in a batch from their session directories.
 
 ## Reviewing
 
