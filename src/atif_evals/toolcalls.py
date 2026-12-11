@@ -19,7 +19,9 @@ EDIT_TOOLS = {"write_file", "edit_file", "replace", "Write", "Edit", "MultiEdit"
               "str_replace_editor", "create_file"}
 SHELL_EDIT = re.compile(r"(cat\s*>|\btee\b|sed\s+-i|perl\s+-pi|\bpatch\b|apply_patch|>\s*[\w./~-]+\.\w+\b|python3?\s+-\s*<<|\bmv\b|\bcp\b)")
 READ_ONLY = {"cat", "ls", "head", "tail", "less", "more", "grep", "rg", "find", "echo", "printf", "pwd", "wc", "file",
-             "stat", "which", "type", "tree", "du", "df", "cd", "env", "printenv", "whoami", "date", "true", "clear", "sleep"}
+             "stat", "which", "type", "tree", "du", "df", "cd", "env", "printenv", "whoami", "date", "true", "clear", "sleep",
+             "test", "[", "[[", "diff", "cmp", "md5sum", "sha256sum", "xxd", "hexdump", "od", "sort", "uniq", "cut", "jq"}
+GIT_READS = {"status", "diff", "log", "show", "branch", "remote", "rev-parse", "ls-files", "reflog", "blame"}
 
 
 @dataclass
@@ -79,12 +81,18 @@ def edits(t: Trajectory) -> Iterator[Edit]:
 def read_only(command: str) -> bool:
     """True when every command in a shell pipeline or list only reads or prints."""
     parts = [p.strip() for p in re.split(r"\|\||&&|[|;\n]", command) if p.strip()]
-    return bool(parts) and all(p.split()[0] in READ_ONLY for p in parts)
+    def reads(p):
+        w = p.split()
+        if w[0] == "git":
+            sub = next((x for x in w[1:] if not x.startswith("-") and "=" not in x), "")
+            return sub in GIT_READS
+        return w[0] in READ_ONLY
+    return bool(parts) and all(reads(p) for p in parts)
 
 
 RUNS_CODE = re.compile(r"(?:^|[;&|(\s])(?:python3?|perl|node|deno|bun|Rscript|ruby|julia|php|java|"
                        r"bash\s+\S|sh\s+\S|pytest|py\.test|make|cmake|ctest|cargo|go\s+(?:run|test|build)|npm|npx|yarn|pnpm|"
-                       r"gcc|g\+\+|clang|rustc|javac|mvn|gradle|curl|wget|\./[\w./-]+|/app/[\w./-]+\.(?:sh|py|out|bin))\b", re.M)
+                       r"gcc|g\+\+|clang|rustc|javac|mvn|gradle|curl|wget|\.\./[\w./-]+|\./[\w./-]+|/app/[\w./-]+\.(?:sh|py|out|bin))\b", re.M)
 
 
 def runs_code(command: str) -> bool:

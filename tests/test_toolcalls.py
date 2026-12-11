@@ -81,3 +81,9 @@ def test_inline_interpreter_scripts_run_code():
     assert toolcalls.runs_code("python3 - <<'PY'\nimport json\nprint(1)\nPY")
     assert toolcalls.runs_code("perl - <<'PL'\nprint 1;\nPL")
     assert toolcalls.runs_code("cd /app && Rscript - <<'EOF'\nx\nEOF")
+
+
+def test_read_only_knows_git_reads_and_file_tests():
+    assert toolcalls.read_only("git status && git diff --stat && git log --oneline -3")
+    assert toolcalls.read_only("test -f /app/out.txt && [ -s /app/out.txt ]")
+    assert not toolcalls.read_only("git commit -m x") and not toolcalls.read_only("coqc plus_comm.v")
