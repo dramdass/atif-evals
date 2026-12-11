@@ -42,11 +42,13 @@ def test_update_appends_once_per_submission_version(tmp_path, monkeypatch):
     subs = [("Terminus2__GLM-5", "tree1")]
     assert t.update(subs, "rev1", out) == ["Terminus2__GLM-5"]
     assert t.update(subs, "rev1", out) == []
-    assert t.update([("Terminus2__GLM-5", "tree2")], "rev2", out) == ["Terminus2__GLM-5"]
+    runs = tmp_path / "runs"
+    assert t.update([("Terminus2__GLM-5", "tree2")], "rev2", out, runs_dir=runs) == ["Terminus2__GLM-5"]
     rows = list(csv.DictReader(open(out / "summary.csv")))
     assert [r["tree"] for r in rows] == ["tree2"]
     assert "Terminus2__GLM-5" in (out / "README.md").read_text()
-    assert len(list(csv.DictReader(open(out / "runs" / "Terminus2__GLM-5.csv")))) == 4
+    assert not (out / "runs").exists()
+    assert len(list(csv.DictReader(open(runs / "Terminus2__GLM-5.csv")))) == 4
 
 
 def test_submissions_skips_files_and_folders_without_trajectories(monkeypatch):

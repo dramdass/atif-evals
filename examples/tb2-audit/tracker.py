@@ -2,7 +2,7 @@
 
 For each submission: how often its "done" was wrong (with a 95% interval that resamples tasks),
 and how often a wrong "done" came after only looking at files. Results go to one row per
-submission in summary.csv, one CSV per submission under runs/, and a table in README.md. A
+submission in summary.csv and a table in README.md, plus one CSV of runs per submission with --runs-dir. A
 submission is measured again only when its folder on Hugging Face changes. No model calls.
 
     uv run python examples/tb2-audit/tracker.py --out tracker
@@ -107,10 +107,11 @@ def _write(out: Path, rows: list[dict]) -> None:
     (out / "README.md").write_text("\n".join(lines) + "\n")
 
 
-def update(subs: list[tuple[str, str]], revision: str, out: Path) -> list[str]:
-    """Measure submissions that are new or changed since the last run; return their names."""
+def update(subs: list[tuple[str, str]], revision: str, out: Path, runs_dir: Path | None = None) -> list[str]:
+    """Measure submissions that are new or changed since the last run; return their names.
+
+    Per-run tables go to runs_dir only when it's given; the summary is enough to publish."""
     out.mkdir(parents=True, exist_ok=True)
-    (out / "runs").mkdir(exist_ok=True)
     f = out / "summary.csv"
     rows = {r["submission"]: r for r in csv.DictReader(open(f))} if f.exists() else {}
     changed = []
@@ -122,10 +123,12 @@ def update(subs: list[tuple[str, str]], revision: str, out: Path) -> list[str]:
         if not runs:
             continue
         rows[name] = {"submission": name, "tree": tree, "revision": revision, "measured": date.today().isoformat(), **row}
-        with open(out / "runs" / f"{name}.csv", "w", newline="") as rf:
-            w = csv.DictWriter(rf, list(runs[0]))
-            w.writeheader()
-            w.writerows(runs)
+        if runs_dir:
+            runs_dir.mkdir(parents=True, exist_ok=True)
+            with open(runs_dir / f"{name}.csv", "w", newline="") as rf:
+                w = csv.DictWriter(rf, list(runs[0]))
+                w.writeheader()
+                w.writerows(runs)
         changed.append(name)
         print(f"measured {name}: {row['runs']} runs", file=sys.stderr)
     _write(out, list(rows.values()))
@@ -138,10 +141,11 @@ def main() -> int:
     p.add_argument("--out", type=Path, default=Path("tracker"))
     p.add_argument("--revision", help="dataset commit; default the latest")
     p.add_argument("--only", nargs="*", help="limit to these submission names")
+    p.add_argument("--runs-dir", type=Path, help="also write one CSV of runs per submission here")
     a = p.parse_args()
     rev = a.revision or HfApi().dataset_info(REPO).sha
     subs = [s for s in submissions(rev) if not a.only or s[0] in a.only]
-    print("\n".join(update(subs, rev, a.out)) or "nothing new")
+    print("\n".join(update(subs, rev, a.out, a.runs_dir)) or "nothing new")
     return 0
 
 
