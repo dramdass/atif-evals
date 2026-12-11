@@ -71,3 +71,14 @@ def test_suggest_cli(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr("atif_evals.quick._samples", lambda log: [_Sample("r1", adir / "r1.json", 1)])
     assert main(["suggest", "log.eval", "--mode", "grep", "--data", str(ddir), "-n", "4"]) == 0
     assert "1 runs to label" in capsys.readouterr().out
+
+
+def test_label_clear_undoes_an_answer(srv):  # noqa: F811
+    base, _ = srv
+    post(base + "/api/suggestions", [{"id": "s1", "trajectory_id": "r2", "mode": "grep", "status": "pending"}])
+    post(base + "/api/label", {"trajectory_id": "r2", "mode": "grep", "failed": True, "step_id": 4,
+                               "field": "message", "quote": FINAL, "suggestion_id": "s1"})
+    post(base + "/api/label", {"trajectory_id": "r2", "mode": "grep", "clear": True, "suggestion_id": "s1"})
+    pat = next(p for p in get(base + "/api/patterns")["patterns"] if p["name"] == "grep")
+    assert "r2" not in pat["checked"] and not any(a["trajectory_id"] == "r2" for a in get(base + "/api/annotations")["annotations"])
+    assert get(base + "/api/suggestions")[0]["status"] == "pending"

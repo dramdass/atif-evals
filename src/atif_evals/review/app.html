@@ -183,26 +183,35 @@ function renderProgress(){const byId=new Map(notes().map(a=>[a.id,a]));
   if(pend.length){$('#sall').onchange=e=>document.querySelectorAll('.sck').forEach(c=>c.checked=e.target.checked);const chosen=()=>[...document.querySelectorAll('.sck:checked')].map(c=>c.value);
     $('#sacc').onclick=()=>resolveSugg(chosen(),true);$('#sdis').onclick=()=>resolveSugg(chosen(),false);document.querySelectorAll('.qt').forEach(td=>td.onclick=()=>goto(td.dataset.t,td.dataset.a))}}
 function quickQ(){return S.sugg.filter(s=>s.status==='pending'&&s.verdict)}
-function renderQuick(){const q=quickQ(),s=q[0],el=$('#quick');
-  if(!s){el.innerHTML='<p class="empty">Nothing left to label. calibrate reads your answers now.</p>';return}
+S.done=[];
+function renderQuick(){const q=quickQ(),s=q[0],el=$('#quick'),all=S.sugg.filter(x=>x.verdict).length;
+  if(!s){el.innerHTML=`<h2>All ${all} done.</h2><p>Thanks. Your answers are saved; nothing else to do here.</p>${S.done.length?'<p><button id="qu">u · undo last</button></p>':''}`;if($('#qu'))$('#qu').onclick=undo;return}
   const m=(S.pat.patterns||[]).find(p=>p.name===s.mode)||{},why=(s.explanation||'').replace(/\s*(PASS|FAIL)\s*$/,'');
-  el.innerHTML=`<p style="color:var(--muted)">${q.length} left · ${esc(s.trajectory_id)} · step ${s.step_id}</p>
-   <h2>${esc(s.mode)}</h2><p>${esc(m.description||'')}</p>
-   <pre style="white-space:pre-wrap;border-left:3px solid #60a5fa;padding:8px 12px">${esc(s.quote)}</pre>
-   ${why?`<details><summary>The scorer's reasoning (its verdict is hidden)</summary><p>${esc(why)}</p></details>`:''}
-   <p style="margin-top:16px"><b>Does this run show it?</b> &nbsp;<button id="qy">y · yes</button> <button id="qn">n · no</button> <button id="qs">s · skip</button> <button id="qo">o · open trace</button></p>`;
-  $('#qy').onclick=()=>quick(true);$('#qn').onclick=()=>quick(false);$('#qs').onclick=()=>quick(null);
+  const B='font-size:17px;padding:10px 22px;border-radius:8px;border:0;color:#fff;cursor:pointer;margin-right:8px';
+  el.innerHTML=`<div style="height:6px;background:#e5e7eb;border-radius:3px"><div style="height:6px;width:${100*(all-q.length)/all}%;background:#34d399;border-radius:3px"></div></div>
+   <p style="color:var(--muted);margin:8px 0 20px">${all-q.length} of ${all} done · ${esc(s.trajectory_id)}</p>
+   <p style="font-size:20px;line-height:1.4;margin:0 0 6px"><b>${esc(m.description||s.mode)}</b></p>
+   <p style="color:var(--muted);margin:0 0 14px">Is that true of this run? (${esc(s.mode)})</p>
+   <pre style="white-space:pre-wrap;border-left:3px solid #60a5fa;padding:10px 14px;max-height:52vh;overflow:auto;background:#fff">${esc(s.quote)}</pre>
+   <p style="margin:18px 0"><button id="qy" style="${B};background:#16a34a">Yes <kbd>y</kbd></button><button id="qn" style="${B};background:#dc2626">No <kbd>n</kbd></button>
+   <button id="qs">Not sure <kbd>s</kbd></button> <button id="qu" ${S.done.length?'':'disabled'}>Undo <kbd>u</kbd></button> <button id="qo">Whole run <kbd>o</kbd></button></p>
+   ${why?`<details id="qr"><summary style="color:var(--muted)">Judge's reasoning <kbd>r</kbd> (verdict hidden; use it when the message alone can't answer)</summary><p>${esc(why)}</p></details>`:''}`;
+  $('#qy').onclick=()=>quick(true);$('#qn').onclick=()=>quick(false);$('#qs').onclick=()=>quick(null);$('#qu').onclick=undo;
   $('#qo').onclick=()=>{const i=S.samples.findIndex(r=>r.id===s.trajectory_id);if(i>=0){S.cur=i;show('content')}}}
 async function quick(ans){const s=quickQ()[0];if(!s)return;
   if(ans===null){s.status='skipped';await post('/api/suggestions',[{id:s.id,status:'skipped'}])}
-  else{await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,failed:ans,step_id:s.step_id,field:s.field,quote:s.quote,suggestion_id:s.id});s.status='labeled';S.ann=await get('/api/annotations')}
-  renderQuick();stat()}
+  else{await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,failed:ans,step_id:s.step_id,field:s.field,quote:s.quote,suggestion_id:s.id});s.status='labeled'}
+  S.done.push(s);S.ann=await get('/api/annotations');renderQuick();stat()}
+async function undo(){const s=S.done.pop();if(!s)return;
+  if(s.status==='skipped')await post('/api/suggestions',[{id:s.id,status:'pending'}]);
+  else await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,clear:true,suggestion_id:s.id});
+  s.status='pending';S.sugg=[s,...S.sugg.filter(x=>x!==s)];S.ann=await get('/api/annotations');renderQuick();stat()}
 function render(){if(S.view==='quick')renderQuick();if(S.view==='content')renderRecord();if(S.view==='map')renderMap();if(S.view==='progress')renderProgress()}
 function show(v){S.view=v;document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));fillPick();render()}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>show(b.dataset.v));
 $('#pick').onchange=e=>{S.cur=+e.target.value;show('content')};
 $('#prev').onclick=()=>{if(S.cur>0){S.cur--;show('content')}};$('#next').onclick=()=>{if(S.cur<S.samples.length-1){S.cur++;show('content')}};
-document.addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(e.key==='ArrowRight')$('#next').click();if(e.key==='ArrowLeft')$('#prev').click();if(S.view==='quick'){if(e.key==='y')quick(true);if(e.key==='n')quick(false);if(e.key==='s')quick(null);if(e.key==='o')$('#qo')?.click()}});
+document.addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(e.key==='ArrowRight')$('#next').click();if(e.key==='ArrowLeft')$('#prev').click();if(S.view==='quick'){if(e.key==='y')quick(true);if(e.key==='n')quick(false);if(e.key==='s')quick(null);if(e.key==='u')undo();if(e.key==='o')$('#qo')?.click();if(e.key==='r'&&$('#qr'))$('#qr').open=!$('#qr').open}});
 async function poll(first){const [sm,sg,pt,gr]=await Promise.all([get('/api/samples'),get('/api/suggestions'),get('/api/patterns'),get('/api/graph')]);
   const newS=sm.length-S.samples.length,oldP=S.sugg.filter(s=>s.status==='pending').length,newP=sg.filter(s=>s.status==='pending').length;
   const changed=newS||JSON.stringify(sg)!==JSON.stringify(S.sugg)||JSON.stringify(pt)!==JSON.stringify(S.pat);

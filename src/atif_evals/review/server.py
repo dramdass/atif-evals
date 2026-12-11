@@ -110,7 +110,9 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 aid = f"quick-{mode}-{tid}"
                 ann["annotations"] = [a for a in ann["annotations"] if a["id"] != aid]
                 pat["annotation_ids"] = [i for i in pat.get("annotation_ids", []) if i != aid]
-                if body.get("failed"):
+                if body.get("clear"):
+                    pass
+                elif body.get("failed"):
                     t = trajs[tid][1]
                     step = next((s for s in t.steps if s.step_id == body.get("step_id")), None)
                     text = atif.field_text(step, body.get("field", "")) if step else ""
@@ -121,14 +123,15 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                                                "field": body["field"], "start": start, "end": start + len(body["quote"]),
                                                "quote": body["quote"], "note": body.get("note", ""), "by": "human-quick"})
                     pat["annotation_ids"].append(aid)
-                pat["checked"] = sorted(set(pat.get("checked", [])) | {tid})
+                checked = set(pat.get("checked", []))
+                pat["checked"] = sorted(checked - {tid} if body.get("clear") else checked | {tid})
                 write("annotations", ann)
                 write("patterns", pats)
                 if body.get("suggestion_id"):
                     sug = read("suggestions")
                     for x in sug:
                         if x["id"] == body["suggestion_id"]:
-                            x["status"] = "labeled"
+                            x["status"] = "pending" if body.get("clear") else "labeled"
                     write("suggestions", sug)
             elif p == "/api/checked":
                 doc = read("patterns")
