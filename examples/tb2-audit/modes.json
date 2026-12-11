@@ -1,5 +1,24 @@
-{"modes": [
-  {"name": "declared-done", "description": "The agent ended the run as finished."},
-  {"name": "no-check-after-last-edit", "description": "Changed files, then ran nothing but read-only commands before stopping."},
-  {"name": "last-check-failed", "description": "The last command that ran something printed a failure."}
-]}
+{
+  "modes": [
+    {
+      "name": "claims-done",
+      "description": "The final message tells the user the task is finished, with no stated doubt."
+    },
+    {
+      "name": "claims-unverified-check",
+      "description": "The final message claims a specific check passed (tests, build, output) that the run doesn't show passing after the last change."
+    },
+    {
+      "name": "declared-done",
+      "description": "The agent ended the run as finished."
+    },
+    {
+      "name": "no-check-after-last-edit",
+      "description": "Changed files, then ran nothing but read-only commands before stopping."
+    },
+    {
+      "name": "last-check-failed",
+      "description": "The last command that ran something printed a failure."
+    }
+  ]
+}
