@@ -22,13 +22,18 @@ def _samples(log):
 
 
 def _anchor(t, step_id=None):
-    """The step and field a verdict rests on: the step the scorer named, else the last agent message."""
-    steps = [s for s in t.steps if step_id is None or s.step_id == step_id]
-    for s in reversed(steps if step_id is not None else [s for s in t.steps if s.source == "agent"]):
-        for field in atif.string_fields(s):
-            text = atif.field_text(s, field)
-            if text.strip():
-                return s.step_id, field, text[:QUOTE_CHARS]
+    """The text a verdict rests on: the step a check named, else the agent's last non-empty message,
+    which is what {final_message} gives a judge."""
+    if step_id is not None:
+        for s in t.steps:
+            if s.step_id == step_id:
+                for field in atif.string_fields(s):
+                    text = atif.field_text(s, field)
+                    if text.strip():
+                        return s.step_id, field, text[:QUOTE_CHARS]
+    for s in reversed(t.steps):
+        if s.source == "agent" and s.message and atif.field_text(s, "message").strip():
+            return s.step_id, "message", atif.field_text(s, "message")[:QUOTE_CHARS]
     return None
 
 
@@ -48,7 +53,7 @@ def suggest(log, modes: list[str], data_dir: Path, n: int = 20, seed: str = "qui
             path = Path(s.metadata["trajectory"])
             t = atif.load(path)
             sc = s.scores[mode]
-            anchor = _anchor(t, (sc.metadata or {}).get("step_id")) or _anchor(t)
+            anchor = _anchor(t, (sc.metadata or {}).get("step_id"))
             if anchor is None:
                 continue
             step_id, field, quote = anchor

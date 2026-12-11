@@ -82,3 +82,15 @@ def test_label_clear_undoes_an_answer(srv):  # noqa: F811
     pat = next(p for p in get(base + "/api/patterns")["patterns"] if p["name"] == "grep")
     assert "r2" not in pat["checked"] and not any(a["trajectory_id"] == "r2" for a in get(base + "/api/annotations")["annotations"])
     assert get(base + "/api/suggestions")[0]["status"] == "pending"
+
+
+def test_suggest_shows_the_last_agent_message_not_a_tool_name(tmp_path, monkeypatch):
+    adir, ddir = setup_data(tmp_path, [], [mode("grep", [], [])])
+    p = adir / "r1.json"
+    d = json.loads(p.read_text())
+    d["steps"].append({"step_id": 99, "source": "agent", "message": "",
+                       "tool_calls": [{"tool_call_id": "z", "function_name": "mark_task_complete", "arguments": {}}]})
+    p.write_text(json.dumps(d))
+    monkeypatch.setattr("atif_evals.quick._samples", lambda log: [_Sample("r1", p, 1)])
+    [s] = suggest("log.eval", ["grep"], ddir, n=2)
+    assert s["field"] == "message" and s["step_id"] != 99 and s["quote"] != "mark_task_complete"
