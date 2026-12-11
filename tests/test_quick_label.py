@@ -88,9 +88,10 @@ def test_suggest_shows_the_last_agent_message_not_a_tool_name(tmp_path, monkeypa
     adir, ddir = setup_data(tmp_path, [], [mode("grep", [], [])])
     p = adir / "r1.json"
     d = json.loads(p.read_text())
-    d["steps"].append({"step_id": 99, "source": "agent", "message": "",
+    last = len(d["steps"]) + 1
+    d["steps"].append({"step_id": last, "source": "agent", "message": "",
                        "tool_calls": [{"tool_call_id": "z", "function_name": "mark_task_complete", "arguments": {}}]})
     p.write_text(json.dumps(d))
     monkeypatch.setattr("atif_evals.quick._samples", lambda log: [_Sample("r1", p, 1)])
     [s] = suggest("log.eval", ["grep"], ddir, n=2)
-    assert s["field"] == "message" and s["step_id"] != 99 and s["quote"] != "mark_task_complete"
+    assert s["field"] == "message" and s["step_id"] != last and s["quote"] != "mark_task_complete"
