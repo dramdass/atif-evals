@@ -1,0 +1,66 @@
+"""Yes/no labeling: show a reviewer a scorer's verdict with the text it rests on, and record their answer.
+
+`suggest` picks a sample balanced between flagged and unflagged runs for each mode and writes it as
+pending suggestions; the review app's /api/label turns each yes or no into labels that
+`calibrate` reads like any others.
+"""
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+
+from inspect_ai.log import read_eval_log
+
+from . import atif
+
+QUOTE_CHARS = 1200
+
+
+def _samples(log):
+    return read_eval_log(str(log)).samples or []
+
+
+def _anchor(t, step_id=None):
+    """The step and field a verdict rests on: the step the scorer named, else the last agent message."""
+    steps = [s for s in t.steps if step_id is None or s.step_id == step_id]
+    for s in reversed(steps if step_id is not None else [s for s in t.steps if s.source == "agent"]):
+        for field in atif.string_fields(s):
+            text = atif.field_text(s, field)
+            if text.strip():
+                return s.step_id, field, text[:QUOTE_CHARS]
+    return None
+
+
+def suggest(log, modes: list[str], data_dir: Path, n: int = 20, seed: str = "quick") -> list[dict]:
+    """Pick up to n runs per mode, half the scorer flagged and half it didn't, as pending suggestions."""
+    data_dir = Path(data_dir)
+    rng = random.Random(seed)
+    samples = _samples(log)
+    out = []
+    for mode in modes:
+        scored = [s for s in samples if mode in (s.scores or {})]
+        flagged = [s for s in scored if s.scores[mode].value == 1]
+        clean = [s for s in scored if s.scores[mode].value != 1]
+        k = min(n // 2, len(flagged))
+        pick = rng.sample(flagged, k) + rng.sample(clean, min(n - k, len(clean)))
+        for s in pick:
+            path = Path(s.metadata["trajectory"])
+            t = atif.load(path)
+            sc = s.scores[mode]
+            anchor = _anchor(t, (sc.metadata or {}).get("step_id")) or _anchor(t)
+            if anchor is None:
+                continue
+            step_id, field, quote = anchor
+            tid = atif.traj_id(t, path)
+            out.append({"id": f"quick-{mode}-{tid}", "trajectory_id": tid, "mode": mode,
+                        "verdict": "fail" if sc.value == 1 else "pass", "explanation": sc.explanation or "",
+                        "step_id": step_id, "field": field, "quote": quote, "status": "pending"})
+    f = data_dir / "suggestions.json"
+    cur = {s["id"]: s for s in (json.loads(f.read_text()) if f.exists() else [])}
+    cur.update({s["id"]: s for s in out})
+    f.write_text(json.dumps(list(cur.values()), indent=1, ensure_ascii=False))
+    sf = data_dir / "samples.json"
+    old = json.loads(sf.read_text()) if sf.exists() else []
+    sf.write_text(json.dumps(sorted(set(old) | {s["trajectory_id"] for s in out})))
+    return out

@@ -99,6 +99,37 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 for s in body:
                     cur[s["id"]] = {**cur.get(s["id"], {}), **s}
                 write("suggestions", list(cur.values()))
+            elif p == "/api/label":
+                tid, mode = body.get("trajectory_id"), body.get("mode")
+                if tid not in trajs:
+                    return self.send(400, {"error": f"unknown trajectory {tid!r}"})
+                ann, pats = read("annotations"), read("patterns")
+                pat = next((m for m in pats["patterns"] if m["name"] == mode), None)
+                if pat is None:
+                    return self.send(400, {"error": f"unknown mode {mode!r}"})
+                aid = f"quick-{mode}-{tid}"
+                ann["annotations"] = [a for a in ann["annotations"] if a["id"] != aid]
+                pat["annotation_ids"] = [i for i in pat.get("annotation_ids", []) if i != aid]
+                if body.get("failed"):
+                    t = trajs[tid][1]
+                    step = next((s for s in t.steps if s.step_id == body.get("step_id")), None)
+                    text = atif.field_text(step, body.get("field", "")) if step else ""
+                    start = text.find(body.get("quote") or "\0")
+                    if not body.get("quote") or start < 0:
+                        return self.send(400, {"error": "a yes needs the step_id, field and quote it rests on"})
+                    ann["annotations"].append({"id": aid, "trajectory_id": tid, "step_id": step.step_id,
+                                               "field": body["field"], "start": start, "end": start + len(body["quote"]),
+                                               "quote": body["quote"], "note": body.get("note", ""), "by": "human-quick"})
+                    pat["annotation_ids"].append(aid)
+                pat["checked"] = sorted(set(pat.get("checked", [])) | {tid})
+                write("annotations", ann)
+                write("patterns", pats)
+                if body.get("suggestion_id"):
+                    sug = read("suggestions")
+                    for x in sug:
+                        if x["id"] == body["suggestion_id"]:
+                            x["status"] = "labeled"
+                    write("suggestions", sug)
             elif p == "/api/checked":
                 doc = read("patterns")
                 for m in doc["patterns"]:

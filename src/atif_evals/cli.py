@@ -191,6 +191,22 @@ def _report(sub):
     p.set_defaults(run=run)
 
 
+@command("suggest")
+def _suggest(sub):
+    p = sub.add_parser("suggest", help="queue a scorer's verdicts for yes/no labeling in the review app")
+    p.add_argument("log", type=Path, help="Inspect eval log")
+    p.add_argument("--mode", action="append", required=True, help="repeat for several modes")
+    p.add_argument("--data", type=Path, default=Path("error_discovery_data"))
+    p.add_argument("-n", type=int, default=20, help="runs per mode, half flagged and half not")
+
+    def run(a):
+        from .quick import suggest
+        out = suggest(a.log, a.mode, a.data, a.n)
+        print(f"{len(out)} runs to label; open the review app's Quick label tab")
+        return 0
+    p.set_defaults(run=run)
+
+
 @command("review")
 def _review(sub):
     p = sub.add_parser("review", help="serve the review app over a directory of ATIF files")

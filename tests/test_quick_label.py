@@ -1,0 +1,73 @@
+"""Yes/no labeling: suggest a balanced sample from a scored log, label it with /api/label."""
+import json
+
+from atif_evals import atif, labels
+from atif_evals.quick import suggest
+from test_labels import mode, setup_data
+from test_review_server import get, post, srv  # noqa: F401
+
+FINAL = "Done: raised max batch size."
+
+
+def test_label_yes_records_an_annotation_and_checked(srv):  # noqa: F811
+    base, ddir = srv
+    post(base + "/api/label", {"trajectory_id": "r2", "mode": "grep", "failed": True,
+                               "step_id": 4, "field": "message", "quote": FINAL, "note": "judge was right"})
+    pat = next(p for p in get(base + "/api/patterns")["patterns"] if p["name"] == "grep")
+    ann = get(base + "/api/annotations")["annotations"]
+    new = next(a for a in ann if a["trajectory_id"] == "r2")
+    assert new["id"] in pat["annotation_ids"] and "r2" in pat["checked"]
+    assert (new["start"], new["end"], new["by"]) == (0, len(FINAL), "human-quick")
+    ls = labels.load_labels(ddir)
+    placed, unplaced = labels.resolve(ls, atif.load_dir(ddir.parent / "atif"))
+    assert not unplaced
+
+
+def test_label_no_marks_checked_and_replaces_an_earlier_yes(srv):  # noqa: F811
+    base, _ = srv
+    post(base + "/api/label", {"trajectory_id": "r2", "mode": "grep", "failed": True, "step_id": 4, "field": "message", "quote": FINAL})
+    post(base + "/api/label", {"trajectory_id": "r2", "mode": "grep", "failed": False})
+    pat = next(p for p in get(base + "/api/patterns")["patterns"] if p["name"] == "grep")
+    assert "r2" in pat["checked"]
+    assert not [a for a in get(base + "/api/annotations")["annotations"] if a["trajectory_id"] == "r2"]
+
+
+def test_label_resolves_its_suggestion(srv):  # noqa: F811
+    base, _ = srv
+    post(base + "/api/suggestions", [{"id": "s1", "trajectory_id": "r3", "mode": "grep", "status": "pending"}])
+    post(base + "/api/label", {"trajectory_id": "r3", "mode": "grep", "failed": False, "suggestion_id": "s1"})
+    assert get(base + "/api/suggestions")[0]["status"] == "labeled"
+
+
+class _Score:
+    def __init__(self, value, explanation, step_id=None):
+        self.value, self.explanation, self.metadata = value, explanation, {"step_id": step_id}
+
+
+class _Sample:
+    def __init__(self, i, path, value):
+        self.id, self.metadata = i, {"trajectory": str(path)}
+        self.scores = {"grep": _Score(value, f"judge says {value}")}
+
+
+def test_suggest_balances_verdicts_and_anchors_quotes(tmp_path, monkeypatch):
+    adir, ddir = setup_data(tmp_path, [], [mode("grep", [], [])])
+    samples = [_Sample(f"r{i}", adir / f"r{i}.json", v) for i, v in ((1, 1), (2, 0), (3, 0))]
+    monkeypatch.setattr("atif_evals.quick._samples", lambda log: samples)
+    out = suggest("log.eval", ["grep"], ddir, n=2, seed="s")
+    assert sorted(s["verdict"] for s in out) == ["fail", "pass"]
+    saved = json.loads((ddir / "suggestions.json").read_text())
+    assert {s["trajectory_id"] for s in saved} == {s["trajectory_id"] for s in out}
+    assert json.loads((ddir / "samples.json").read_text()) == sorted({s["trajectory_id"] for s in out})
+    for s in saved:
+        t = atif.load(adir / f"{s['trajectory_id']}.json")
+        step = next(x for x in t.steps if x.step_id == s["step_id"])
+        assert s["quote"] in atif.field_text(step, s["field"]) and s["status"] == "pending"
+
+
+def test_suggest_cli(tmp_path, monkeypatch, capsys):
+    from atif_evals.cli import main
+    adir, ddir = setup_data(tmp_path, [], [mode("grep", [], [])])
+    monkeypatch.setattr("atif_evals.quick._samples", lambda log: [_Sample("r1", adir / "r1.json", 1)])
+    assert main(["suggest", "log.eval", "--mode", "grep", "--data", str(ddir), "-n", "4"]) == 0
+    assert "1 runs to label" in capsys.readouterr().out
