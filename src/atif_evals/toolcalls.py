@@ -17,9 +17,12 @@ from . import atif
 COMMAND_KEYS = ("keystrokes", "command", "cmd", "chars")
 EDIT_TOOLS = {"write_file", "edit_file", "replace", "Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch",
               "str_replace_editor", "create_file"}
-# Writes to /tmp or /dev are scratch, not edits to the task's files.
-SHELL_EDIT = re.compile(r"(cat\s*>(?!\s*/(?:tmp|dev)/)|\btee\b|sed\s+-i|perl\s+-pi|\bpatch\b|apply_patch|"
-                        r">\s*(?!/(?:tmp|dev)/)[\w./~-]+\.\w+\b|python3?\s+-\s*<<|\bmv\b|\bcp\b)")
+# Writes to /tmp, /dev or an agent's own notes (Wecode's /app/.blackboard) are scratch, not edits
+# to the task's files. mv, cp, tee and patch count only in command position, not as flags like -mv.
+_SCRATCH = r"(?!\s*/(?:tmp|dev)/|\s*\S*/\.blackboard/)"
+_CMD = r"(?:^|[;&|(]\s*|\n\s*)"
+SHELL_EDIT = re.compile(rf"(cat\s*>{_SCRATCH}|{_CMD}tee\s+(?:-a\s+)?{_SCRATCH}\S|sed\s+-i|perl\s+-pi|{_CMD}patch\b|"
+                        rf"apply_patch|>{_SCRATCH}\s*[\w./~-]+\.\w+\b|python3?\s+-\s*<<|{_CMD}(?:mv|cp)\s)", re.M)
 READ_ONLY = {"cat", "ls", "head", "tail", "less", "more", "grep", "rg", "find", "echo", "printf", "pwd", "wc", "file",
              "stat", "which", "type", "tree", "du", "df", "cd", "env", "printenv", "whoami", "date", "true", "clear", "sleep",
              "test", "[", "[[", "diff", "cmp", "md5sum", "sha256sum", "xxd", "hexdump", "od", "sort", "uniq", "cut", "jq",

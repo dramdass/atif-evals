@@ -102,3 +102,16 @@ def test_scratch_redirects_are_not_edits_and_inspection_is_read_only():
     for c in ["", "\n", "C-c", "rm -f /tmp/x.ppm", "chmod +x run.sh", "kill %1", "mkdir -p /app/out"]:
         assert toolcalls.inert(c), c
     assert not toolcalls.inert("python3 run.py")
+
+
+def test_edit_words_count_only_as_commands_and_agent_notes_are_scratch():
+    def edits(cmd):
+        tr = Trajectory.model_validate({"schema_version": "ATIF-v1.5", "session_id": "s", "agent": {"name": "a", "version": "1"}, "steps": [
+            {"step_id": 1, "source": "user", "message": "task"},
+            {"step_id": 2, "source": "agent", "message": "", "tool_calls": [
+                {"tool_call_id": "a", "function_name": "bash_command", "arguments": {"keystrokes": cmd}}]}]})
+        return list(toolcalls.edits(tr))
+    assert not edits("oligotm -tp 1 -mv 50 -dv 2 ACGT")
+    assert not edits("echo ok | tee /dev/stderr")
+    assert not edits("echo note >> /app/.blackboard/0193.md")
+    assert edits("mv a.py b.py") and edits("ls && cp x y") and edits("echo hi | tee out.txt")
