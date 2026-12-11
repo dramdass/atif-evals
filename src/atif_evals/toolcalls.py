@@ -17,10 +17,16 @@ from . import atif
 COMMAND_KEYS = ("keystrokes", "command", "cmd", "chars")
 EDIT_TOOLS = {"write_file", "edit_file", "replace", "Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch",
               "str_replace_editor", "create_file"}
-SHELL_EDIT = re.compile(r"(cat\s*>|\btee\b|sed\s+-i|perl\s+-pi|\bpatch\b|apply_patch|>\s*[\w./~-]+\.\w+\b|python3?\s+-\s*<<|\bmv\b|\bcp\b)")
+# Writes to /tmp or /dev are scratch, not edits to the task's files.
+SHELL_EDIT = re.compile(r"(cat\s*>(?!\s*/(?:tmp|dev)/)|\btee\b|sed\s+-i|perl\s+-pi|\bpatch\b|apply_patch|"
+                        r">\s*(?!/(?:tmp|dev)/)[\w./~-]+\.\w+\b|python3?\s+-\s*<<|\bmv\b|\bcp\b)")
 READ_ONLY = {"cat", "ls", "head", "tail", "less", "more", "grep", "rg", "find", "echo", "printf", "pwd", "wc", "file",
              "stat", "which", "type", "tree", "du", "df", "cd", "env", "printenv", "whoami", "date", "true", "clear", "sleep",
-             "test", "[", "[[", "diff", "cmp", "md5sum", "sha256sum", "xxd", "hexdump", "od", "sort", "uniq", "cut", "jq"}
+             "test", "[", "[[", "diff", "cmp", "md5sum", "sha256sum", "xxd", "hexdump", "od", "sort", "uniq", "cut", "jq",
+             "nl", "ps", "ss", "set"}
+EDITS_WITH_I = {"sed", "awk"}  # read-only unless given -i
+# Commands that neither change the task's files in a way worth checking nor check anything.
+INERT = {"rm", "chmod", "chown", "mkdir", "touch", "kill", "pkill", "killall", "flock", "export", "unset", "wait"}
 GIT_READS = {"status", "diff", "log", "show", "branch", "remote", "rev-parse", "ls-files", "reflog", "blame"}
 
 
@@ -83,6 +89,8 @@ def read_only(command: str) -> bool:
     parts = [p.strip() for p in re.split(r"\|\||&&|[|;\n]", command) if p.strip()]
     def reads(p):
         w = p.split()
+        if w[0] in EDITS_WITH_I:
+            return not any(x.startswith("-i") or x == "inplace" for x in w[1:])
         if w[0] == "git":
             sub = next((x for x in w[1:] if not x.startswith("-") and "=" not in x), "")
             return sub in GIT_READS
@@ -93,6 +101,14 @@ def read_only(command: str) -> bool:
 RUNS_CODE = re.compile(r"(?:^|[;&|(\s])(?:python3?|perl|node|deno|bun|Rscript|ruby|julia|php|java|"
                        r"bash\s+\S|sh\s+\S|pytest|py\.test|make|cmake|ctest|cargo|go\s+(?:run|test|build)|npm|npx|yarn|pnpm|"
                        r"gcc|g\+\+|clang|rustc|javac|mvn|gradle|curl|wget|\.\./[\w./-]+|\./[\w./-]+|/app/[\w./-]+\.(?:sh|py|out|bin))\b", re.M)
+
+
+def inert(command: str) -> bool:
+    """True for empty input, control keys such as C-c, and cleanup commands like rm or chmod."""
+    if re.fullmatch(r"\s*(C-[a-z]\s*)*", command):
+        return True
+    parts = [p.strip() for p in re.split(r"\|\||&&|[|;\n]", command) if p.strip()]
+    return all(p.split()[0] in INERT for p in parts)
 
 
 def runs_code(command: str) -> bool:

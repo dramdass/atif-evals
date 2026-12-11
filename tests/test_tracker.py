@@ -38,30 +38,48 @@ def test_summarize_counts_claims_against_outcomes(tmp_path):
 def test_update_appends_once_per_submission_version(tmp_path, monkeypatch):
     t = tracker()
     out = tmp_path / "results"
-    monkeypatch.setattr(t, "fetch", lambda name, rev, dest: atif_dir(dest))
-    subs = [("Terminus2__GLM-5", "tree1")]
-    assert t.update(subs, "rev1", out) == ["Terminus2__GLM-5"]
+    fetched = []
+
+    def fake_fetch_all(names, rev, dest):
+        fetched.append(list(names))
+        for n in names:
+            job = dest / t.ROOT / n / "job"
+            trial(job, "build-x__AAA", 1.0)
+            trial(job, "build-x__BBB", 0.0)
+            trial(job, "fix-y__CCC", 0.0)
+            trial(job, "fix-y__DDD", 0.0, exception="AgentTimeoutError")
+    monkeypatch.setattr(t, "fetch_all", fake_fetch_all)
+    subs = [("Terminus2__GLM-5", "tree1"), ("Other__m", "tree9")]
+    assert t.update(subs, "rev1", out) == ["Terminus2__GLM-5", "Other__m"]
+    assert fetched == [["Terminus2__GLM-5", "Other__m"]]
     assert t.update(subs, "rev1", out) == []
     runs = tmp_path / "runs"
     assert t.update([("Terminus2__GLM-5", "tree2")], "rev2", out, runs_dir=runs) == ["Terminus2__GLM-5"]
-    rows = list(csv.DictReader(open(out / "summary.csv")))
-    assert [r["tree"] for r in rows] == ["tree2"]
+    rows = {r["submission"]: r for r in csv.DictReader(open(out / "summary.csv"))}
+    assert rows["Terminus2__GLM-5"]["tree"] == "tree2" and rows["Other__m"]["tree"] == "tree9"
     assert "Terminus2__GLM-5" in (out / "README.md").read_text()
     assert not (out / "runs").exists()
     assert len(list(csv.DictReader(open(runs / "Terminus2__GLM-5.csv")))) == 4
 
 
-def test_submissions_skips_files_and_folders_without_trajectories(monkeypatch):
+def test_submissions_probes_one_trial_without_listing_everything(monkeypatch):
     from types import SimpleNamespace as NS
     import huggingface_hub
-    tree = {"submissions/terminal-bench/2.0": [NS(path="submissions/terminal-bench/2.0/.gitkeep"),
-                                               NS(path="submissions/terminal-bench/2.0/A__m", tree_id="t1"),
-                                               NS(path="submissions/terminal-bench/2.0/B__m", tree_id="t2")],
-            "submissions/terminal-bench/2.0/A__m": [NS(path="x/agent/trajectory.json")],
-            "submissions/terminal-bench/2.0/B__m": [NS(path="x/stdout.txt")]}
+    R = "submissions/terminal-bench/2.0"
+    tree = {R: [NS(path=f"{R}/.gitkeep"), NS(path=f"{R}/A__m", tree_id="t1"), NS(path=f"{R}/B__m", tree_id="t2")],
+            f"{R}/A__m": [NS(path=f"{R}/A__m/metadata.yaml"), NS(path=f"{R}/A__m/job1", tree_id="j")],
+            f"{R}/A__m/job1": [NS(path=f"{R}/A__m/job1/config.json"), NS(path=f"{R}/A__m/job1/task__X", tree_id="x")],
+            f"{R}/A__m/job1/task__X/agent": [NS(path=f"{R}/A__m/job1/task__X/agent/trajectory.json")],
+            f"{R}/B__m": [NS(path=f"{R}/B__m/job1", tree_id="j")],
+            f"{R}/B__m/job1": [NS(path=f"{R}/B__m/job1/task__Y", tree_id="y")]}
+    calls = []
 
     class Api:
         def list_repo_tree(self, repo, repo_type, path_in_repo, revision, recursive=False):
+            calls.append(recursive)
+            if path_in_repo not in tree:
+                raise huggingface_hub.errors.EntryNotFoundError("missing")
             return tree[path_in_repo]
     monkeypatch.setattr(huggingface_hub, "HfApi", Api)
     assert tracker().submissions("rev") == [("A__m", "t1")]
+    assert not any(calls)

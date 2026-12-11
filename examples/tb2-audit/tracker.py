@@ -24,6 +24,7 @@ from atif_evals.convert import convert
 REPO = "harborframework/terminal-bench-2-leaderboard"
 ROOT = "submissions/terminal-bench/2.0"
 CHECKS = Path(__file__).parent / "checks"
+BATCH = 8  # submissions per download, to bound disk use
 FIELDS = ["submission", "tree", "revision", "measured", "agent", "done_source", "runs", "passed",
           "said_done", "wrong_when_done", "ci_low", "ci_high", "only_looked_when_wrong"]
 
@@ -64,27 +65,35 @@ def summarize(atif_dir: Path) -> tuple[dict, list[dict]]:
 
 
 def submissions(revision: str) -> list[tuple[str, str]]:
-    """(name, folder hash) for every submission with at least one ATIF trajectory."""
+    """(name, folder hash) for every submission whose first trial has an ATIF trajectory.
+
+    Each submission is <job>/<trial>/agent/trajectory.json; probing one trial keeps this to a few
+    shallow listings per submission instead of listing every file."""
     from huggingface_hub import HfApi
+    from huggingface_hub.errors import EntryNotFoundError
     api = HfApi()
+
+    def ls(path):
+        try:
+            return list(api.list_repo_tree(REPO, repo_type="dataset", path_in_repo=path, revision=revision))
+        except EntryNotFoundError:
+            return []
+    folders = lambda path: [e for e in ls(path) if getattr(e, "tree_id", None)]  # noqa: E731
     out = []
-    for e in api.list_repo_tree(REPO, repo_type="dataset", path_in_repo=ROOT, revision=revision):
-        if not getattr(e, "tree_id", None):
-            continue  # a file, such as .gitkeep
-        name = e.path.rsplit("/", 1)[1]
-        files = api.list_repo_tree(REPO, repo_type="dataset", path_in_repo=e.path, revision=revision, recursive=True)
-        if any(f.path.endswith("agent/trajectory.json") for f in files):
-            out.append((name, e.tree_id))
+    for sub in folders(ROOT):
+        for job in folders(sub.path)[:2]:
+            trial = next(iter(folders(job.path)), None)
+            if trial and any(e.path.endswith("trajectory.json") for e in ls(f"{trial.path}/agent")):
+                out.append((sub.path.rsplit("/", 1)[1], sub.tree_id))
+                break
     return out
 
 
-def fetch(name: str, revision: str, dest: Path) -> Path:
-    """Download one submission's trial results and trajectories, convert them, return the ATIF dir."""
+def fetch_all(names: list[str], revision: str, dest: Path) -> None:
+    """Download trial results and trajectories for these submissions in one listing of the dataset."""
     from huggingface_hub import snapshot_download
-    pats = [f"{ROOT}/{name}/**/{f}" for f in ("trajectory.json", "result.json", "reward.txt")]
-    snapshot_download(REPO, repo_type="dataset", revision=revision, allow_patterns=pats, local_dir=dest / "raw", max_workers=16)
-    convert(dest / "raw" / ROOT / name, "harbor-job", dest / "atif")
-    return dest / "atif"
+    pats = [f"{ROOT}/{n}/**/{f}" for n in names for f in ("trajectory.json", "result.json", "reward.txt")]
+    snapshot_download(REPO, repo_type="dataset", revision=revision, allow_patterns=pats, local_dir=dest, max_workers=16)
 
 
 def _write(out: Path, rows: list[dict]) -> None:
@@ -107,7 +116,8 @@ def _write(out: Path, rows: list[dict]) -> None:
     (out / "README.md").write_text("\n".join(lines) + "\n")
 
 
-def update(subs: list[tuple[str, str]], revision: str, out: Path, runs_dir: Path | None = None) -> list[str]:
+def update(subs: list[tuple[str, str]], revision: str, out: Path, runs_dir: Path | None = None,
+           force: bool = False) -> list[str]:
     """Measure submissions that are new or changed since the last run; return their names.
 
     Per-run tables go to runs_dir only when it's given; the summary is enough to publish."""
@@ -115,22 +125,31 @@ def update(subs: list[tuple[str, str]], revision: str, out: Path, runs_dir: Path
     f = out / "summary.csv"
     rows = {r["submission"]: r for r in csv.DictReader(open(f))} if f.exists() else {}
     changed = []
-    for name, tree in subs:
-        if rows.get(name, {}).get("tree") == tree:
-            continue
+    todo = [(n, t) for n, t in subs if force or rows.get(n, {}).get("tree") != t]
+    for i in range(0, len(todo), BATCH):
+        batch = todo[i:i + BATCH]
         with tempfile.TemporaryDirectory() as tmp:
-            row, runs = summarize(fetch(name, revision, Path(tmp)))
-        if not runs:
-            continue
-        rows[name] = {"submission": name, "tree": tree, "revision": revision, "measured": date.today().isoformat(), **row}
-        if runs_dir:
-            runs_dir.mkdir(parents=True, exist_ok=True)
-            with open(runs_dir / f"{name}.csv", "w", newline="") as rf:
-                w = csv.DictWriter(rf, list(runs[0]))
-                w.writeheader()
-                w.writerows(runs)
-        changed.append(name)
-        print(f"measured {name}: {row['runs']} runs", file=sys.stderr)
+            tmp = Path(tmp)
+            fetch_all([n for n, _ in batch], revision, tmp / "raw")
+            for name, tree in batch:
+                src = tmp / "raw" / ROOT / name
+                if not src.exists():
+                    continue
+                convert(src, "harbor-job", tmp / "atif" / name)
+                row, runs = summarize(tmp / "atif" / name)
+                if not runs:
+                    continue
+                rows[name] = {"submission": name, "tree": tree, "revision": revision,
+                              "measured": date.today().isoformat(), **row}
+                if runs_dir:
+                    runs_dir.mkdir(parents=True, exist_ok=True)
+                    with open(runs_dir / f"{name}.csv", "w", newline="") as rf:
+                        w = csv.DictWriter(rf, list(runs[0]))
+                        w.writeheader()
+                        w.writerows(runs)
+                changed.append(name)
+                print(f"measured {name}: {row['runs']} runs", file=sys.stderr)
+        _write(out, list(rows.values()))
     _write(out, list(rows.values()))
     return changed
 
@@ -142,10 +161,11 @@ def main() -> int:
     p.add_argument("--revision", help="dataset commit; default the latest")
     p.add_argument("--only", nargs="*", help="limit to these submission names")
     p.add_argument("--runs-dir", type=Path, help="also write one CSV of runs per submission here")
+    p.add_argument("--force", action="store_true", help="measure again even if unchanged, after a check changes")
     a = p.parse_args()
     rev = a.revision or HfApi().dataset_info(REPO).sha
     subs = [s for s in submissions(rev) if not a.only or s[0] in a.only]
-    print("\n".join(update(subs, rev, a.out, a.runs_dir)) or "nothing new")
+    print("\n".join(update(subs, rev, a.out, a.runs_dir, a.force)) or "nothing new")
     return 0
 
 

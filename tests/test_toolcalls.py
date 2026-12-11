@@ -87,3 +87,18 @@ def test_read_only_knows_git_reads_and_file_tests():
     assert toolcalls.read_only("git status && git diff --stat && git log --oneline -3")
     assert toolcalls.read_only("test -f /app/out.txt && [ -s /app/out.txt ]")
     assert not toolcalls.read_only("git commit -m x") and not toolcalls.read_only("coqc plus_comm.v")
+
+
+def test_scratch_redirects_are_not_edits_and_inspection_is_read_only():
+    tr = Trajectory.model_validate({"schema_version": "ATIF-v1.5", "session_id": "s", "agent": {"name": "a", "version": "1"}, "steps": [
+        {"step_id": 1, "source": "user", "message": "task"},
+        {"step_id": 2, "source": "agent", "message": "", "tool_calls": [
+            {"tool_call_id": "a", "function_name": "bash_command", "arguments": {"keystrokes": "sqlite3 db 'select 1' > /tmp/out.txt\n"}},
+            {"tool_call_id": "b", "function_name": "bash_command", "arguments": {"keystrokes": "set -e; test -d /app && ls /app 2>/dev/null\n"}}]}]})
+    assert list(toolcalls.edits(tr)) == []
+    for c in ["sed -n '1,20p' a.py", "nl -ba a.py", "ps aux", "ss -ltn", "awk '{print $1}' a.txt", "set -e; test -f x"]:
+        assert toolcalls.read_only(c), c
+    assert not toolcalls.read_only("sed -i 's/a/b/' a.py") and not toolcalls.read_only("awk -i inplace '{print}' a")
+    for c in ["", "\n", "C-c", "rm -f /tmp/x.ppm", "chmod +x run.sh", "kill %1", "mkdir -p /app/out"]:
+        assert toolcalls.inert(c), c
+    assert not toolcalls.inert("python3 run.py")
