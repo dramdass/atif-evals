@@ -15,7 +15,8 @@ uv sync                                   # Python 3.12+, pinned harbor==0.28.0
 uv run pytest -q -p no:logging            # whole suite, including the example
 uv run examples/quickstart/run.sh         # the loop end to end; no model calls unless GRADER is set
 vale sync && vale README.md AGENTS.md docs/design.md harnesses/README.md \
-  examples/quickstart/README.md skills/atif-evals/SKILL.md
+  examples/quickstart/README.md examples/tb2-audit/README.md \
+  docs/rfcs/atif-termination.md skills/atif-evals/SKILL.md
 claude plugin validate .                  # plugin and marketplace manifests
 ```
 
@@ -34,7 +35,11 @@ claude plugin validate .                  # plugin and marketplace manifests
 | `src/atif_evals/templates/` | The generated Inspect task and the Harbor verifier's `test.sh` |
 | `src/atif_evals/review/` | The review app's server and single-page UI |
 | `harnesses/` | Capture recipes for Claude Code and Pi |
+| `src/atif_evals/toolcalls.py` | Commands, outputs and file edits read the same way from every harness |
+| `src/atif_evals/breakdown.py`, `quick.py` | Per-agent rates with task-resampled intervals; yes/no labeling |
 | `examples/quickstart/` | Synthetic labeled runs and the script that runs the loop |
+| `examples/tb2-audit/` | Checks, judges and the weekly tracker for the Terminal-Bench 2.0 leaderboard |
+| `docs/rfcs/` | Proposals for upstream formats |
 
 ## Rules
 

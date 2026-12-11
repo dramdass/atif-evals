@@ -14,5 +14,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: errata-ai/vale-action@v2
         with:
-          files: '["README.md", "AGENTS.md", "docs/design.md", "harnesses/README.md", "examples/quickstart/README.md", "skills/atif-evals/SKILL.md"]'
+          files: '["README.md", "AGENTS.md", "docs/design.md", "harnesses/README.md", "examples/quickstart/README.md", "examples/tb2-audit/README.md", "docs/rfcs/atif-termination.md", "skills/atif-evals/SKILL.md"]'
           fail_on_error: true
