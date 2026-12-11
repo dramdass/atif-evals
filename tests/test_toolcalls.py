@@ -115,3 +115,8 @@ def test_edit_words_count_only_as_commands_and_agent_notes_are_scratch():
     assert not edits("echo ok | tee /dev/stderr")
     assert not edits("echo note >> /app/.blackboard/0193.md")
     assert edits("mv a.py b.py") and edits("ls && cp x y") and edits("echo hi | tee out.txt")
+
+
+def test_interpreters_by_full_path_run_code():
+    assert toolcalls.runs_code("/usr/bin/python3 - <<'PY'\nprint(1)\nPY")
+    assert toolcalls.runs_code("cd /app && /usr/local/bin/node x.js")
