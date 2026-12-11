@@ -5,7 +5,7 @@ and how often a wrong "done" came after only looking at files. Results go to one
 submission in summary.csv and a table in README.md, plus one CSV of runs per submission with --runs-dir. A
 submission is measured again only when its folder on Hugging Face changes. No model calls.
 
-    uv run python examples/tb2-audit/tracker.py --out tracker
+    uv run python examples/tb2-audit/tracker.py --out examples/tb2-audit/results
 """
 from __future__ import annotations
 
