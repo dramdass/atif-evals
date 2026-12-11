@@ -115,8 +115,8 @@ job directory, but trajectories also travel alone, in datasets and training
 pipelines. Only the harness knows whether the last turn was an explicit
 completion.
 
-**Record the verifier's outcome too.** Several verifiers can grade one
-trajectory, so the outcome belongs to the trial.
+**Record the verifier's outcome too.** The outcome belongs to the trial.
+Several verifiers can grade one trajectory.
 
 **Mark the final step instead of the root.** A per-step flag can't express
 `limit`, `error` or `interrupted`, which happen outside any agent step.
