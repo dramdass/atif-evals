@@ -12,7 +12,7 @@ from pathlib import Path
 from harbor.models.trajectories import Trajectory
 from inspect_ai import Task
 from inspect_ai.dataset import MemoryDataset, Sample
-from inspect_ai.model import ModelOutput, get_model
+from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, ModelOutput, get_model
 from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import TaskState, solver
 
@@ -73,6 +73,9 @@ def _load_check(path: Path):
     return mod.check
 
 
+REASK = "Answer PASS or FAIL alone on one line."
+
+
 def _verdict_from_judge(text: str) -> Verdict:
     last = next((re.sub(r"[^A-Z]", "", l.upper()) for l in reversed(text.splitlines()) if l.strip()), "")
     if last.startswith("FAIL"):
@@ -110,8 +113,17 @@ def mode_scorer(mode: str, description: str, base: Path):
                 v = check(t)
             else:
                 prompt = fill_prompt(template, mode, description, t)
-                out = await get_model(role="grader").generate(prompt)
-                v = _verdict_from_judge(out.completion)
+                grader = get_model(role="grader")
+                out = await grader.generate(prompt)
+                try:
+                    v = _verdict_from_judge(out.completion)
+                except ValueError:
+                    # Judges sometimes stop before the verdict line; ask once for it.
+                    again = await grader.generate([ChatMessageUser(content=prompt),
+                                                   ChatMessageAssistant(content=out.completion),
+                                                   ChatMessageUser(content=REASK)])
+                    v = _verdict_from_judge(again.completion)
+                    v = Verdict(v.failed, f"{out.completion}\n{again.completion}")
             labeled = json.loads(target.text or "{}").get(mode) if target.text else None
             return Score(value=1 if v.failed else 0, explanation=v.explanation,
                          metadata={"mode": mode, "kind": kind, "hash": digest, "label": labeled,

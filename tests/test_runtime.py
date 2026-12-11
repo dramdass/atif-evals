@@ -56,3 +56,19 @@ def test_render_cuts_long_observation(tmp_path):
     text = runtime.render(t)
     assert "MIDDLE" not in text and "chars cut" in text
     assert "a" * 2000 in text and "b" * 2000 in text
+
+
+def test_judge_without_a_verdict_is_asked_again(tmp_path):
+    out = built(tmp_path)
+    (out / "prompts" / "grep.md").write_text("Mode {mode}: {description}\n\n{trajectory}\n\nAnswer PASS or FAIL.")
+    replies = []
+    for _ in range(3):
+        replies += [ModelOutput.from_content(model="mockllm/model", content="It greps for files"),
+                    ModelOutput.from_content(model="mockllm/model", content="FAIL")]
+    grader = get_model("mockllm/model", custom_outputs=replies)
+    task = runtime.make_task(out, split="all")
+    [log] = inspect_eval(task, model="mockllm/model", model_roles={"grader": grader},
+                         log_dir=str(tmp_path / "logs"), display="none", max_samples=1)
+    assert log.status == "success", log.error
+    assert scores(log, "grep") == [1, 1, 1]
+    assert "It greps for files" in log.samples[0].scores["grep"].explanation
