@@ -29,7 +29,7 @@ With [uv](https://docs.astral.sh/uv/), clone the repo for the example checks
 and run them over a Harbor job, where each trial records its outcome:
 
 ```bash
-git clone https://github.com/dramdass/atif-evals && cd atif-evals
+git clone --branch v0.1.1 https://github.com/dramdass/atif-evals && cd atif-evals
 uv run atif-evals convert jobs/<job> --from harbor-job --out atif
 uv run inspect eval examples/tb2-audit/task.py -T trajectories=atif --model mockllm/model --log-dir logs
 uv run atif-evals breakdown logs/<log>.eval --given declared-done                   # how often "done" was wrong
