@@ -82,7 +82,7 @@ def read_only(command: str) -> bool:
     return bool(parts) and all(p.split()[0] in READ_ONLY for p in parts)
 
 
-RUNS_CODE = re.compile(r"(?:^|[;&|(\s])(?:python3?(?!\s+-\s*<<\s*['\"]?\w+['\"]?\s*$)|node|deno|bun|Rscript|ruby|julia|php|java|"
+RUNS_CODE = re.compile(r"(?:^|[;&|(\s])(?:python3?|perl|node|deno|bun|Rscript|ruby|julia|php|java|"
                        r"bash\s+\S|sh\s+\S|pytest|py\.test|make|cmake|ctest|cargo|go\s+(?:run|test|build)|npm|npx|yarn|pnpm|"
                        r"gcc|g\+\+|clang|rustc|javac|mvn|gradle|curl|wget|\./[\w./-]+|/app/[\w./-]+\.(?:sh|py|out|bin))\b", re.M)
 

@@ -75,3 +75,9 @@ def test_calls_are_ordered_within_a_step_and_runs_code_is_detected():
     assert toolcalls.runs_code("rm -f out.txt; Rscript - <<'EOF'\nx\nEOF")
     assert toolcalls.runs_code("./build/app --check") and toolcalls.runs_code("python3 -m pytest")
     assert not toolcalls.runs_code("cat > a.py <<'EOF'\nprint(1)\nEOF") and not toolcalls.runs_code("ls -la")
+
+
+def test_inline_interpreter_scripts_run_code():
+    assert toolcalls.runs_code("python3 - <<'PY'\nimport json\nprint(1)\nPY")
+    assert toolcalls.runs_code("perl - <<'PL'\nprint 1;\nPL")
+    assert toolcalls.runs_code("cd /app && Rscript - <<'EOF'\nx\nEOF")
