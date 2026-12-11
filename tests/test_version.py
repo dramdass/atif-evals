@@ -14,5 +14,5 @@ def test_versions_agree():
     assert tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"] == v
     assert json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text())["version"] == v
     for f in PINNED:
-        tags = set(re.findall(r"atif-evals@(v[\d.]+)", (ROOT / f).read_text()))
+        tags = set(re.findall(r"(?:atif-evals@|--branch )(v[\d.]+)", (ROOT / f).read_text()))
         assert tags == {f"v{v}"}, (f, tags)
