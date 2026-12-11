@@ -47,3 +47,19 @@ def test_update_appends_once_per_submission_version(tmp_path, monkeypatch):
     assert [r["tree"] for r in rows] == ["tree2"]
     assert "Terminus2__GLM-5" in (out / "README.md").read_text()
     assert len(list(csv.DictReader(open(out / "runs" / "Terminus2__GLM-5.csv")))) == 4
+
+
+def test_submissions_skips_files_and_folders_without_trajectories(monkeypatch):
+    from types import SimpleNamespace as NS
+    import huggingface_hub
+    tree = {"submissions/terminal-bench/2.0": [NS(path="submissions/terminal-bench/2.0/.gitkeep"),
+                                               NS(path="submissions/terminal-bench/2.0/A__m", tree_id="t1"),
+                                               NS(path="submissions/terminal-bench/2.0/B__m", tree_id="t2")],
+            "submissions/terminal-bench/2.0/A__m": [NS(path="x/agent/trajectory.json")],
+            "submissions/terminal-bench/2.0/B__m": [NS(path="x/stdout.txt")]}
+
+    class Api:
+        def list_repo_tree(self, repo, repo_type, path_in_repo, revision, recursive=False):
+            return tree[path_in_repo]
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    assert tracker().submissions("rev") == [("A__m", "t1")]

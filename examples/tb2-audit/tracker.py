@@ -69,6 +69,8 @@ def submissions(revision: str) -> list[tuple[str, str]]:
     api = HfApi()
     out = []
     for e in api.list_repo_tree(REPO, repo_type="dataset", path_in_repo=ROOT, revision=revision):
+        if not getattr(e, "tree_id", None):
+            continue  # a file, such as .gitkeep
         name = e.path.rsplit("/", 1)[1]
         files = api.list_repo_tree(REPO, repo_type="dataset", path_in_repo=e.path, revision=revision, recursive=True)
         if any(f.path.endswith("agent/trajectory.json") for f in files):
