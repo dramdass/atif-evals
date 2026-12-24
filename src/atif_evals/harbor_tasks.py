@@ -16,7 +16,10 @@ TEST_SH = Path(__file__).parent / "templates" / "harbor" / "test.sh"
 
 
 def task_ids(atif_dir: Path) -> list[str]:
-    return sorted({atif.task_id(t, p) for p, t in atif.load_dir(atif_dir).values()})
+    rows=atif.load_dir(atif_dir).values()
+    for _, t in rows:
+        atif.require_complete_capture(t)
+    return sorted({atif.task_id(t, p) for p, t in rows})
 
 
 def _toml(task_id: str, grader: str | None) -> str:
@@ -48,6 +51,7 @@ def write_tasks(atif_dir: Path, eval_dir: Path, env: Path, out: Path) -> list[Pa
     grader = json.loads(cal.read_text()).get("grader_model") if cal.exists() else None
     first: dict[str, str] = {}
     for p, t in sorted(atif.load_dir(atif_dir).values(), key=lambda pt: str(pt[0])):
+        atif.require_complete_capture(t)
         tid = atif.task_id(t, p)
         text = atif.first_user_text(t)
         if not text:

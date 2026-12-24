@@ -49,6 +49,29 @@ a Pi extension in `~/.pi/agent/extensions/` that converts
 `ctx.sessionManager.getSessionFile()` on `session_shutdown`. Harnesses
 without a hook are converted in a batch from their session directories.
 
+## Collaboration classification
+
+The [ATIF Analytics](https://github.com/dramdass/atif-analytics) collector
+uses `convert.iter_trajectories` to receive validated ATIF models without
+writing intermediate files. Gemini CLI uses the pinned Harbor converter.
+Claude history and Antigravity message projections label partial captures
+explicitly, since they cannot establish tool actions or task outcomes that
+were not recorded. Outcome evaluation rejects partial captures.
+
+A classification review bundle contains an ATIF window per human input and
+a manifest of predictions, closed classes, focus steps, session-group IDs
+and sampling cohorts. The classifier and its data gathering are caller
+responsibilities. `classify-review` binds to localhost and hides the
+predicted topic, resolution and other model output. A reviewer assigns one
+class. Labels are written to a separate private file.
+
+`classify-score` uses session-grouped train/dev/test assignment, reports
+confusion counts and per-class precision and recall, and computes coverage,
+overall accuracy and accuracy among accepted classifications. Session
+bootstrap intervals preserve within-session dependence. Representative and
+diagnostic samples have separate results; a diagnostic sample
+cannot estimate population accuracy. Review and scoring run locally, without model calls or fitting on test labels.
+
 ## Reviewing
 
 Point the evals skills' `error-discovery` at a directory of ATIF files and it

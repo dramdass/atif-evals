@@ -19,6 +19,8 @@ def build(atif_dir: Path, labels_dir: Path, out: Path, seed: str = splits.SEED) 
     (out / "checks").mkdir(parents=True, exist_ok=True)
     (out / "prompts").mkdir(exist_ok=True)
     trajs = atif.load_dir(atif_dir)
+    for _, t in trajs.values():
+        atif.require_complete_capture(t)
     ls = labels.load_labels(labels_dir)
     placed, unplaced = labels.resolve(ls, trajs)
     if unplaced:

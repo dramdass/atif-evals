@@ -1,0 +1,64 @@
+import json
+
+import pytest
+
+from atif_evals.classification import ReviewBundle, score_bundle
+from atif_evals.splits import assign
+
+
+def make_bundle(tmp_path):
+    atif_dir=tmp_path / "atif"
+    atif_dir.mkdir()
+    rows=[]
+    classes=["inference","agents","unknown"]
+    for i,(truth,pred,group,cohort) in enumerate([
+        ("inference","inference","group-a","representative"),
+        ("agents","unknown","group-a","representative"),
+        ("agents","inference","group-b","representative"),
+        ("agents","agents","group-c","diagnostic"),
+        ("unknown","unknown","group-d","representative"),
+    ]):
+        sid=f"sample-{i}"
+        doc={"schema_version":"ATIF-v1.8","trajectory_id":sid,
+             "agent":{"name":"synthetic","version":"test"},
+             "extra":{"partial_capture":True},
+             "steps":[{"step_id":1,"source":"user","message":"synthetic sample"}]}
+        (atif_dir/f"{sid}.json").write_text(json.dumps(doc))
+        rows.append({"id":sid,"group":group,"focus_step_id":1,"prediction":pred,
+                     "resolution":"context","cohort":cohort})
+    manifest={"schema":"atif-classification/v1","classifier":"synthetic-v1",
+              "classes":classes,"samples":rows}
+    (tmp_path/"manifest.json").write_text(json.dumps(manifest))
+    b=ReviewBundle(tmp_path)
+    for row,truth in zip(rows,["inference","agents","agents","agents","unknown"]):
+        b.label(row["id"],truth)
+    return b
+
+
+def test_blind_review_and_cohort_separated_metrics(tmp_path):
+    b=make_bundle(tmp_path)
+    blind=b.blind()
+    assert "prediction" not in blind["samples"][0]
+    assert "resolution" not in blind["samples"][0]
+    r=score_bundle(b,split="all")
+    rep=r["cohorts"]["representative"]
+    assert rep["labeled"]==4 and rep["accepted"]==2
+    assert rep["correct"]==2 and rep["accepted_correct"]==1
+    assert rep["coverage"]==0.5 and rep["accuracy"]==0.5
+    assert rep["selective_accuracy"]==0.5
+    assert r["cohorts"]["diagnostic"]["labeled"]==1
+    assert rep["confusion"]["agents"]["unknown"]==1
+    assert b.splits["sample-0"]==b.splits["sample-1"]
+
+
+def test_invalid_labels_and_path_ids_fail(tmp_path):
+    b=make_bundle(tmp_path)
+    with pytest.raises(ValueError):
+        b.label("sample-0","not-a-class")
+    with pytest.raises(ValueError):
+        b.label("../outside","inference")
+    manifest=json.loads((tmp_path/"manifest.json").read_text())
+    manifest["samples"][0]["id"]="../outside"
+    (tmp_path/"manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError):
+        ReviewBundle(tmp_path)

@@ -42,6 +42,12 @@ def task_id(t: Trajectory, path: Path) -> str:
     return Path(path).stem
 
 
+def require_complete_capture(t: Trajectory) -> None:
+    """Reject a deliberately partial message projection in outcome evaluation."""
+    if (t.extra or {}).get("partial_capture") is True:
+        raise AtifError("partial capture is for collaboration review, not outcome benchmarks")
+
+
 def load_dir(d: Path) -> dict[str, tuple[Path, Trajectory]]:
     out: dict[str, tuple[Path, Trajectory]] = {}
     for p in sorted(Path(d).glob("*.json")):

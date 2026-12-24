@@ -29,7 +29,7 @@ With [uv](https://docs.astral.sh/uv/), clone the repo for the example checks
 and run them over a Harbor job, where each trial records its outcome:
 
 ```bash
-git clone --branch v0.1.1 https://github.com/dramdass/atif-evals && cd atif-evals
+git clone --branch v0.1.2 https://github.com/dramdass/atif-evals && cd atif-evals
 uv run atif-evals convert jobs/<job> --from harbor-job --out atif
 uv run inspect eval examples/tb2-audit/task.py -T trajectories=atif --model mockllm/model --log-dir logs
 uv run atif-evals breakdown logs/<log>.eval --given declared-done                   # how often "done" was wrong
@@ -57,6 +57,29 @@ positive and true negative rates and corrects its observed rate.
 [examples/quickstart](examples/quickstart/README.md) runs that loop on twelve
 synthetic labeled runs, and the [design](docs/design.md) explains labeling,
 calibration and turning labeled modes into Harbor tasks.
+
+## Collaboration analytics
+
+[ATIF Analytics](https://github.com/dramdass/atif-analytics) consumes the same
+normalization API to measure human inputs, topics and steering, and publishes
+only aggregate counts. The converter also reads Gemini CLI JSON/JSONL,
+Antigravity transcripts, and the Claude history index. History and message
+projections mark `extra.partial_capture`; outcome evaluation and Harbor
+benchmark building reject these partial captures. They can still support
+human topic review.
+
+For a local ATIF Analytics review bundle:
+
+```bash
+uv run atif-evals classify-review /path/to/private-review-bundle
+uv run atif-evals classify-score /path/to/private-review-bundle --split test
+```
+
+The review page hides predictions until the reviewer labels a window. The
+report measures coverage, accuracy among accepted predictions, confusion
+and session-resampled uncertainty. The report keeps representative and diagnostic samples separate. All windows
+from a session share a split, and only reviewed cases count. These commands
+do not call a model.
 
 ## As a Claude Code plugin
 

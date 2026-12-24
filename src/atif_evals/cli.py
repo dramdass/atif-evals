@@ -172,8 +172,12 @@ def _harbor(sub):
 
     def run(a):
         from .harbor_tasks import write_tasks
-        for d in write_tasks(a.dir, a.eval_dir, a.env, a.out):
-            print(d)
+        try:
+            for d in write_tasks(a.dir, a.eval_dir, a.env, a.out):
+                print(d)
+        except atif.AtifError as e:
+            print(e, file=sys.stderr)
+            return 1
         return 0
     p.set_defaults(run=run)
 
@@ -219,6 +223,35 @@ def _review(sub):
         srv = make_server(a.dir, a.data, a.port)
         print(f"http://localhost:{srv.server_address[1]}", flush=True)
         srv.serve_forever()
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("classify-review")
+def _classify_review(sub):
+    p = sub.add_parser("classify-review", help="blindly label ATIF classification windows on localhost")
+    p.add_argument("bundle", type=Path)
+    p.add_argument("--port", type=int, default=8766)
+
+    def run(a):
+        from .classification import ReviewBundle, make_review_server
+        srv = make_review_server(ReviewBundle(a.bundle), a.port)
+        print(f"http://localhost:{srv.server_address[1]}", flush=True)
+        srv.serve_forever()
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("classify-score")
+def _classify_score(sub):
+    import json
+    p = sub.add_parser("classify-score", help="score human-reviewed classifier predictions by grouped split and cohort")
+    p.add_argument("bundle", type=Path)
+    p.add_argument("--split", choices=["train","dev","test","all"], default="test")
+
+    def run(a):
+        from .classification import ReviewBundle, score_bundle
+        print(json.dumps(score_bundle(ReviewBundle(a.bundle), a.split), indent=2))
         return 0
     p.set_defaults(run=run)
 

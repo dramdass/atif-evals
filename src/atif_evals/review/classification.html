@@ -1,0 +1,24 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Blind ATIF classification review</title>
+<style>
+body{font:16px system-ui,sans-serif;background:#f7f5ef;color:#262622;margin:2rem auto;max-width:820px;padding:0 1rem}
+h1{font-size:1.7rem} header{display:flex;justify-content:space-between;gap:1rem;align-items:center;border-bottom:1px solid #ccc;padding-bottom:1rem}
+article{white-space:pre-wrap;overflow-wrap:anywhere;border-left:3px solid #ddd;padding:.65rem 1rem;margin:.5rem 0;background:white}
+article.focus{border-color:#a94a27;background:#fff3e6} small{color:#666}.buttons{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0}
+button{border:1px solid #888;padding:.6rem .8rem;background:white;border-radius:4px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{background:#365a57;color:white}button:focus-visible{outline:2px solid #a94a27}
+</style>
+<main><header><h1>Blind topic review</h1><span id="progress"></span></header>
+<p>Select one topic for the highlighted human input. Use the nearby conversation when necessary. Choose unknown if you cannot infer the subject. The classifier's prediction stays hidden.</p>
+<div id="meta"></div><section id="steps"></section><div class="buttons" id="classes"></div>
+<button id="prev">Previous</button> <button id="next">Next</button> <span role="status" id="status"></span></main>
+<script>
+let data,index=0;const $=id=>document.getElementById(id);
+function render(){const sample=data.samples[index];if(!sample){$("progress").textContent="No cases";return}
+$("progress").textContent=(index+1)+" / "+data.samples.length+" — "+data.samples.filter(x=>x.label).length+" labeled";
+$("meta").textContent=sample.cohort+" • "+sample.split+" split";
+$("steps").replaceChildren();for(const st of sample.steps){const a=document.createElement("article");a.className=st.step_id===sample.focus_step_id?"focus":"";const h=document.createElement("small");h.textContent=st.source+(a.className?" (focus)":"");const d=document.createElement("div");d.textContent=st.text;a.append(h,d);$("steps").append(a)}
+$("classes").replaceChildren();for(const label of data.classes){const b=document.createElement("button");b.textContent=label;b.setAttribute("aria-pressed",String(sample.label===label));b.onclick=async()=>{const r=await fetch("/api/label",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:sample.id,label})});if(!r.ok){$("status").textContent="Save failed";return}sample.label=label;$("status").textContent="Saved";if(index+1<data.samples.length)index++;render()};$("classes").append(b)}
+}
+$("prev").onclick=()=>{if(index>0)index--;render()};$("next").onclick=()=>{if(index+1<data.samples.length)index++;render()};fetch("/api/review").then(r=>r.json()).then(v=>{data=v;render()});
+</script></html>
