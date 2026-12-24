@@ -1,5 +1,6 @@
 """Yes/no labeling: suggest a balanced sample from a scored log, label it with /api/label."""
 import json
+import pytest
 
 from atif_evals import atif, labels
 from atif_evals.quick import suggest
@@ -95,3 +96,25 @@ def test_suggest_shows_the_last_agent_message_not_a_tool_name(tmp_path, monkeypa
     monkeypatch.setattr("atif_evals.quick._samples", lambda log: [_Sample("r1", p, 1)])
     [s] = suggest("log.eval", ["grep"], ddir, n=2)
     assert s["field"] == "message" and s["step_id"] != last and s["quote"] != "mark_task_complete"
+
+
+def test_suggest_does_not_reopen_resolved_labels(tmp_path, monkeypatch):
+    adir, ddir = setup_data(tmp_path, [], [mode("grep", [], [])])
+    monkeypatch.setattr("atif_evals.quick._samples", lambda log: [_Sample("r1", adir / "r1.json", 1)])
+    [first] = suggest("log.eval", ["grep"], ddir, n=2)
+    f = ddir / "suggestions.json"
+    d = json.loads(f.read_text())
+    d[0]["status"] = "labeled"
+    f.write_text(json.dumps(d))
+    assert suggest("log.eval", ["grep"], ddir, n=2) == []
+    assert json.loads(f.read_text())[0]["status"] == "labeled"
+
+
+def test_review_rejects_nonlocal_host_and_cross_origin(srv):
+    import urllib.request, urllib.error
+    base, _ = srv
+    for req in [urllib.request.Request(base+"/api/samples",headers={"Host":"untrusted.example"}),
+                urllib.request.Request(base+"/api/label",data=b"{}",headers={"Content-Type":"application/json","Origin":"https://untrusted.example"},method="POST")]:
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req)
+        assert err.value.code == 403

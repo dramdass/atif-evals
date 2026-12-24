@@ -62,3 +62,17 @@ def test_invalid_labels_and_path_ids_fail(tmp_path):
     (tmp_path/"manifest.json").write_text(json.dumps(manifest))
     with pytest.raises(ValueError):
         ReviewBundle(tmp_path)
+
+
+def test_classification_http_rejects_nonlocal_host(tmp_path):
+    import threading, urllib.request, urllib.error
+    from atif_evals.classification import make_review_server
+    server=make_review_server(make_bundle(tmp_path),0)
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        url=f"http://127.0.0.1:{server.server_address[1]}/api/review"
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(urllib.request.Request(url,headers={"Host":"untrusted.example"}))
+        assert e.value.code==403
+    finally:
+        server.shutdown();server.server_close();thread.join(timeout=2)

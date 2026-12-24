@@ -62,7 +62,7 @@ def test_update_appends_once_per_submission_version(tmp_path, monkeypatch):
     assert len(list(csv.DictReader(open(runs / "Terminus2__GLM-5.csv")))) == 4
 
 
-def test_submissions_probes_one_trial_without_listing_everything(monkeypatch):
+def test_submissions_probes_shallowly_then_checks_unmatched_folders(monkeypatch):
     from types import SimpleNamespace as NS
     import huggingface_hub
     R = "submissions/terminal-bench/2.0"
@@ -82,4 +82,78 @@ def test_submissions_probes_one_trial_without_listing_everything(monkeypatch):
             return tree[path_in_repo]
     monkeypatch.setattr(huggingface_hub, "HfApi", Api)
     assert tracker().submissions("rev") == [("A__m", "t1")]
-    assert not any(calls)
+    assert any(calls)  # unmatched submissions receive a metadata-only recursive check
+
+def test_tracker_reports_conversion_and_verifier_coverage(tmp_path, monkeypatch):
+    t = tracker()
+    def fake_fetch(names, rev, dest):
+        job = dest / t.ROOT / names[0] / "job"
+        trial(job, "x__A", 1.0)
+        trial(job, "x__B", None)
+        trial(job, "y__C", 0.0, with_traj=False)
+    monkeypatch.setattr(t, "fetch_all", fake_fetch)
+    out = tmp_path / "out"
+    t.update([("Test__m","tree1")], "rev", out)
+    [row] = list(csv.DictReader(open(out/"summary.csv")))
+    assert (row["trials"],row["converted"],row["runs"]) == ("3","2","1")
+    assert row["done_tasks"] == "1" and row["ci_low"] == ""
+    assert "evaluation coverage" in (out/"README.md").read_text().lower()
+    # Code changes invalidate old measurements even when the dataset is stable.
+    monkeypatch.setattr(t, "check_revision", lambda: "new-code")
+    assert t.update([("Test__m","tree1")], "rev", out) == ["Test__m"]
+
+
+def test_discovery_finds_trajectory_after_initial_missing_trial_and_respects_only(monkeypatch):
+    from types import SimpleNamespace as NS
+    import huggingface_hub
+    R="submissions/terminal-bench/2.0"
+    seen=[]
+    class Api:
+        def list_repo_tree(self, repo, repo_type, path_in_repo, revision, recursive=False):
+            seen.append(path_in_repo)
+            if path_in_repo==R:return [NS(path=f"{R}/A__m", tree_id="a"),NS(path=f"{R}/B__m",tree_id="b")]
+            if path_in_repo==f"{R}/A__m":
+                if recursive:return [NS(path=f"{R}/A__m/job/task2/agent/trajectory.json")]
+                return [NS(path=f"{R}/A__m/job",tree_id="j")]
+            if path_in_repo==f"{R}/A__m/job":return [NS(path=f"{R}/A__m/job/task1",tree_id="1"),NS(path=f"{R}/A__m/job/task2",tree_id="2")]
+            if path_in_repo.endswith("task2/agent"):return [NS(path=path_in_repo+"/trajectory.json")]
+            return []
+    monkeypatch.setattr(huggingface_hub,"HfApi",Api)
+    assert tracker().submissions("rev",only={"A__m"})==[("A__m","a")]
+    assert not any("/B__m" in p for p in seen)
+
+
+def test_fetch_all_only_downloads_indexed_trial_artifacts(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    import huggingface_hub
+    t=tracker();base=f"{t.ROOT}/A__m"
+    rows=[NS(path=f"{base}/job/trial/agent/trajectory.json",size=12),
+          NS(path=f"{base}/job/trial/result.json",size=4),
+          NS(path=f"{base}/job/result.json",size=20),
+          NS(path=f"{base}/job/trial/agent/debug.txt",size=3000)]
+    class Api:
+        def list_repo_tree(self,*a,**kw):return rows
+    monkeypatch.setattr(huggingface_hub,"HfApi",Api)
+    monkeypatch.setenv("ATIF_TRACKER_MAX_DOWNLOAD_BYTES","16")
+    calls=[]
+    monkeypatch.setattr(t,"_download_artifact",lambda revision,path,dest,size,gate:calls.append((revision,path,size)))
+    assert t.fetch_all(["A__m"],"rev",tmp_path)=={"A__m":1}
+    assert {(x[1],x[2]) for x in calls}=={(rows[0].path,12),(rows[1].path,4)}
+    monkeypatch.setenv("ATIF_TRACKER_MAX_DOWNLOAD_BYTES","15")
+    import pytest
+    with pytest.raises(ValueError,match="exceeds"):t.fetch_all(["A__m"],"rev",tmp_path)
+
+
+def test_download_rejects_size_mismatch_and_leaves_no_file(tmp_path,monkeypatch):
+    import io, pytest
+    t=tracker()
+    class Response(io.BytesIO):
+        pass
+    monkeypatch.setattr(t,"urlopen",lambda req,timeout:Response(b"1234"))
+    target=tmp_path/"result.json"
+    t._download_artifact("revision", "submissions/terminal-bench/2.0/A__m/job/trial/result.json",target,4,t.DownloadGate())
+    assert target.read_bytes()==b"1234"
+    dest=tmp_path/"bad.json"
+    with pytest.raises(ValueError,match="size"):
+        t._download_artifact("revision","submissions/terminal-bench/2.0/A__m/job/trial/result.json",dest,3,t.DownloadGate())
+    assert not dest.exists()

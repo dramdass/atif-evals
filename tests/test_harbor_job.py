@@ -95,3 +95,51 @@ def test_agent_label_falls_back_to_the_trajectory_model(tmp_path):
     (d / "result.json").write_text(json.dumps(r))
     [p] = convert(job, "harbor-job", tmp_path / "atif")
     assert atif.load(p).extra["harbor"]["agent"] == "nexau/openai/glm-5"
+
+
+def test_duplicate_trial_names_across_jobs_never_overwrite(tmp_path):
+    root = tmp_path / "submission"
+    trial(root / "job-a", "build-x__SAME", 1.0)
+    trial(root / "job-b", "build-x__SAME", 0.0)
+    out = convert(root, "harbor-job", tmp_path / "atif")
+    assert len(out) == len(set(out)) == 2
+    assert sorted(atif.load(p).extra["harbor"]["reward"] for p in out) == [0.0, 1.0]
+    assert len({atif.traj_id(atif.load(p), p) for p in out}) == 2
+
+
+def test_nonfinite_or_invalid_reward_is_unobserved(tmp_path):
+    job = tmp_path / "job"
+    trial(job, "bad-null__X", None)
+    trial(job, "bad-nan__X", "NaN")
+    trial(job, "bad-string__X", "not a reward")
+    trial(job, "good__X", 1.0)
+    rows = [atif.load(p) for p in convert(job, "harbor-job", tmp_path / "atif")]
+    assert len(rows) == 4
+    assert sum(t.extra["harbor"]["reward"] is None for t in rows) == 3
+
+
+def test_malformed_trial_result_does_not_drop_other_trials(tmp_path):
+    job = tmp_path / "job"
+    bad = trial(job, "bad__X", 0.0)
+    (bad / "result.json").write_text("{not json")
+    trial(job, "good__X", 1.0)
+    rows = [atif.load(p) for p in convert(job, "harbor-job", tmp_path / "atif")]
+    assert len(rows) == 2
+    bad_row = next(t for t in rows if t.trajectory_id == "bad__X")
+    assert bad_row.extra["harbor"]["reward"] is None
+    assert bad_row.extra["harbor"]["result_error"] is True
+
+
+def test_dual_snapshot_is_counted_once_and_v2_only_is_explicit(tmp_path,capsys):
+    from atif_evals.convert.harbor_job import convert
+    import json
+    trial=tmp_path/"job"/"task__one"
+    agent=trial/"agent";agent.mkdir(parents=True)
+    (trial/"result.json").write_text(json.dumps({"trial_name":"task__one","task_name":"task"}))
+    (agent/"trajectory.json").write_text(json.dumps({"schema_version":"ATIF-v1.8","trajectory_id":"task__one","agent":{"name":"fake","version":"1"},"steps":[{"step_id":1,"source":"user","message":"hello"}]}))
+    (agent/"trajectory.atif.jsonl").write_text('{"type":"header","schema_version":"ATIF-v2.0"}\n')
+    (agent/"trajectory.atif-e.jsonl").write_text('{"type":"event"}\n')
+    assert len(convert(tmp_path))==1
+    (agent/"trajectory.json").unlink()
+    assert convert(tmp_path)==[]
+    assert "ATIF v2" in capsys.readouterr().err

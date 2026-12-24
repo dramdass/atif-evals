@@ -15,13 +15,18 @@ Codex-style agents.
 
 ## Example: the Terminal-Bench 2.0 leaderboard
 
-[examples/tb2-audit](examples/tb2-audit/README.md) measures every leaderboard
-submission that publishes trajectories. On the top agents, "done" is wrong
-about one time in eight. On most open models it's wrong a third to half the
-time. When it's wrong, the agent usually ran something after its last edit
-and still missed what the hidden tests caught. For agents outside Terminus,
-"done" means the run ended without a timeout or error. The
-[results](examples/tb2-audit/results/README.md) update weekly.
+[examples/tb2-audit](examples/tb2-audit/README.md) measures leaderboard
+submissions with ATIF v1 snapshots and verifier outcomes. It reports the
+share of runs that failed the verifier after declaring completion. For agents
+outside Terminus, completion is inferred from clean termination. The tracker
+records discovery, conversion, and verifier coverage independently and
+resamples tasks for intervals. See the [results](examples/tb2-audit/results/README.md)
+for the measured submissions.
+
+This release uses Harbor 0.28.0 and ATIF v1.0 through v1.8 snapshots.
+ATIF v2-only snapshots and event streams are not supported. If a trial has
+both versions, the converter reads the v1 snapshot once. See
+[Harbor's transition guide](https://docs.harborframework.com/agents/atif#atif-v2-transition).
 
 ## Audit your own runs
 
@@ -67,6 +72,10 @@ Antigravity transcripts, and the Claude history index. History and message
 projections mark `extra.partial_capture`; outcome evaluation and Harbor
 benchmark building reject these partial captures. They can still support
 human topic review.
+
+`atif_evals.interaction.iter_windows` gives callers a common response-window
+contract. It records capture coverage and one observed action per selected
+human input. A verification-like call is not a successful check.
 
 For a local ATIF Analytics review bundle:
 

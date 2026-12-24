@@ -16,8 +16,14 @@ class AtifError(Exception):
 
 
 def load(path: Path) -> Trajectory:
+    path = Path(path)
+    if path.name.endswith((".atif.jsonl", ".atif-e.jsonl")):
+        raise AtifError("ATIF v2 is not supported by this release; provide a v1 trajectory.json snapshot")
     try:
-        return Trajectory.model_validate(json.loads(Path(path).read_text()))
+        data = json.loads(path.read_text())
+        if isinstance(data, dict) and str(data.get("schema_version", "")).startswith("ATIF-v2"):
+            raise AtifError("ATIF v2 is not supported by this release; provide a v1 snapshot")
+        return Trajectory.model_validate(data)
     except (OSError, json.JSONDecodeError, ValidationError) as e:
         raise AtifError(f"{path}: {e}") from e
 
@@ -50,6 +56,12 @@ def require_complete_capture(t: Trajectory) -> None:
 
 def load_dir(d: Path) -> dict[str, tuple[Path, Trajectory]]:
     out: dict[str, tuple[Path, Trajectory]] = {}
+    for p in sorted(Path(d).glob("*.atif.jsonl")):
+        if not p.with_name(p.name.removesuffix(".atif.jsonl") + ".json").exists():
+            raise AtifError("ATIF v2 snapshot without a v1 counterpart is not supported")
+    for p in sorted(Path(d).glob("*.atif-e.jsonl")):
+        if not p.with_name(p.name.removesuffix(".atif-e.jsonl") + ".json").exists():
+            raise AtifError("ATIF v2 event stream without a v1 snapshot is not supported")
     for p in sorted(Path(d).glob("*.json")):
         t = load(p)
         i = traj_id(t, p)

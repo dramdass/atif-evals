@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
+concurrency:
+  group: tb2-tracker
+  cancel-in-progress: false
 permissions:
   contents: write
   pull-requests: write
@@ -17,12 +20,14 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv sync
       - run: uv run python examples/tb2-audit/tracker.py --out examples/tb2-audit/results
+        env:
+          HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
       - name: Open a pull request if anything changed
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$(git status --porcelain examples/tb2-audit/results)" ]; then echo "nothing new"; exit 0; fi
-          branch="tracker/$(date +%Y-%m-%d)"
+          branch="tracker/${{ github.run_id }}-${{ github.run_attempt }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"

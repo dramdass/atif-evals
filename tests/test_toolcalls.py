@@ -120,3 +120,21 @@ def test_edit_words_count_only_as_commands_and_agent_notes_are_scratch():
 def test_interpreters_by_full_path_run_code():
     assert toolcalls.runs_code("/usr/bin/python3 - <<'PY'\nprint(1)\nPY")
     assert toolcalls.runs_code("cd /app && /usr/local/bin/node x.js")
+
+
+def test_printed_shell_syntax_is_not_execution_or_an_edit():
+    assert toolcalls.read_only("printf '%s\\n' 'cat > fake.py; pytest -q'")
+    assert not toolcalls.runs_code("echo python3 run.py")
+    assert not toolcalls.runs_code("echo 'pytest -q; python test.py'")
+    tr = t(("Bash", {"command": "echo 'cat > fake.py; mv x y'"}, ""))
+    assert not list(toolcalls.edits(tr))
+
+
+def test_read_only_rejects_execution_and_file_mutation_inside_inspection():
+    assert not toolcalls.read_only("find . -exec pytest -q {} \\;")
+    assert not toolcalls.read_only("find . -delete")
+    assert not toolcalls.read_only("echo hi > task.txt")
+    assert toolcalls.read_only("ls 2>/dev/null && echo 'all good; done'")
+    assert toolcalls.runs_code("env TEST=1 /usr/bin/python3 -m pytest")
+    assert not toolcalls.runs_code("cat > test.py <<'PY'\npython3 fake.py\nPY")
+    assert toolcalls.runs_code("cat > test.py <<'PY'\nprint(1)\nPY\npython3 test.py")

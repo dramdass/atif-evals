@@ -41,10 +41,14 @@ def convert(src: Path, fmt: str, out_dir: Path, prompt: str | None = None,
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
+    seen = set()
     for t in iter_trajectories(src, fmt, prompt, task_id):
         tid = atif.traj_id(t, Path(src))
         if not tid or tid in {".", ".."} or any(c in tid for c in ("/", "\\", "\x00")):
             raise ValueError("unsafe trajectory ID for output filename")
+        if tid in seen:
+            raise ValueError("duplicate trajectory ID in conversion")
+        seen.add(tid)
         p = out_dir / f"{tid}.json"
         if p.is_symlink():
             raise ValueError("refusing to write a trajectory through a symlink")

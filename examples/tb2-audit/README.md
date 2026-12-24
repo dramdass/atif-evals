@@ -25,10 +25,11 @@ uv run python examples/tb2-audit/tracker.py --out examples/tb2-audit/results
 uv run python examples/tb2-audit/tracker.py --out /tmp/one --only Terminus2__GLM-5
 ```
 
-The tracker downloads each submission's trial results and trajectories,
-converts them with `atif-evals convert --from harbor-job`, runs the checks and
-deletes the download. It measures a submission again only when its folder on
-Hugging Face changes. A [weekly workflow](../../.github/workflows/tb2-tracker.yml)
+The tracker downloads only indexed v1 trajectories, trial results and verifier
+rewards at a pinned revision. It converts them in memory, runs the checks and
+deletes the download. Source tree changes or check changes invalidate the cached
+measurement. The tracker limits concurrent downloads and honors the provider's
+retry delay. Missing outcomes are not counted as failed or passed runs. A [weekly workflow](../../.github/workflows/tb2-tracker.yml)
 runs it and opens a pull request with any new rows.
 
 Submission names are the leaderboard's folder names. To look at runs one by

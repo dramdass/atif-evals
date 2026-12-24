@@ -1,8 +1,11 @@
 """Harbor job directories: one trajectory per trial, with the verifier's outcome in extra."""
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import sys
+from collections import Counter
 from pathlib import Path
 
 from harbor.models.trajectories import Trajectory
@@ -11,23 +14,40 @@ from pydantic import ValidationError
 
 def _result(trial: Path) -> dict:
     f = trial / "result.json"
-    return json.loads(f.read_text()) if f.exists() else {}
+    if not f.exists():
+        raise ValueError("missing result.json")
+    data = json.loads(f.read_text())
+    if not isinstance(data, dict):
+        raise ValueError("result.json must contain an object")
+    return data
 
 
 def _reward(trial: Path, result: dict) -> float | None:
-    rewards = (result.get("verifier_result") or {}).get("rewards") or {}
-    if "reward" in rewards:
-        return float(rewards["reward"])
+    def finite(value):
+        try:
+            n = float(value)
+            return n if math.isfinite(n) else None
+        except (TypeError, ValueError, OverflowError):
+            return None
+    verifier = result.get("verifier_result")
+    rewards = verifier.get("rewards") if isinstance(verifier, dict) else None
+    if isinstance(rewards, dict) and "reward" in rewards:
+        value = finite(rewards["reward"])
+        if value is not None:
+            return value
     txt = trial / "verifier" / "reward.txt"
     try:
-        return float(txt.read_text().strip()) if txt.exists() else None
-    except ValueError:
+        return finite(txt.read_text().strip()) if txt.exists() else None
+    except OSError:
         return None
 
 
 def _agent(result: dict, t: Trajectory) -> str:
-    info = result.get("agent_info") or {}
-    model = (info.get("model_info") or {}).get("name") or t.agent.model_name
+    info = result.get("agent_info")
+    info = info if isinstance(info, dict) else {}
+    model_info = info.get("model_info")
+    model_info = model_info if isinstance(model_info, dict) else {}
+    model = model_info.get("name") or t.agent.model_name
     if info.get("name"):
         return f"{info['name']}/{model}" if model else info["name"]
     return f"{t.agent.name}/{t.agent.model_name}" if t.agent.model_name else t.agent.name
@@ -35,13 +55,16 @@ def _agent(result: dict, t: Trajectory) -> str:
 
 def _trials(src: Path):
     """Trial directories under src: src itself, a job, or a tree of jobs."""
-    if (src / "result.json").exists() and (src / "agent").is_dir():
-        yield src
-        return
-    for result in sorted(src.rglob("result.json")):
+    found = set()
+    for name in ("trajectory.json", "trajectory.atif.jsonl", "trajectory.atif-e.jsonl"):
+        for artifact in src.rglob(name):
+            if artifact.parent.name == "agent":
+                found.add(artifact.parent.parent)
+    for result in src.rglob("result.json"):
         trial = result.parent
         if (trial / "agent").is_dir() or (trial / "verifier").is_dir():
-            yield trial
+            found.add(trial)
+    yield from sorted(found)
 
 
 def _load(path: Path) -> tuple[Trajectory, list[str]]:
@@ -65,22 +88,40 @@ def _load(path: Path) -> tuple[Trajectory, list[str]]:
 
 
 def convert(src: Path) -> list[Trajectory]:
-    out = []
-    for trial in _trials(Path(src)):
+    src = Path(src)
+    out: list[tuple[Path, Trajectory]] = []
+    for trial in _trials(src):
         traj = trial / "agent" / "trajectory.json"
         if not traj.exists():
-            print(f"skipping {trial.name}: no agent/trajectory.json", file=sys.stderr)
+            if (traj.parent / "trajectory.atif.jsonl").exists() or (traj.parent / "trajectory.atif-e.jsonl").exists():
+                print(f"skipping {trial.name}: ATIF v2-only capture is not supported; provide a v1 snapshot", file=sys.stderr)
+            else:
+                print(f"skipping {trial.name}: no agent/trajectory.json", file=sys.stderr)
             continue
         try:
             t, dropped = _load(traj)
-        except (ValueError, ValidationError, json.JSONDecodeError) as e:
-            print(f"skipping {trial.name}: not valid ATIF ({str(e).splitlines()[0][:120]})", file=sys.stderr)
+        except (OSError, ValueError, ValidationError, json.JSONDecodeError):
+            print(f"skipping {trial.name}: not valid ATIF", file=sys.stderr)
             continue
-        result = _result(trial)
-        exc = (result.get("exception_info") or {}).get("exception_type")
-        t.trajectory_id = result.get("trial_name") or trial.name
+        result_error = False
+        try:
+            result = _result(trial)
+        except (ValueError, OSError):
+            result, result_error = {}, True
+            print(f"warning: {trial.name}: missing or invalid trial result", file=sys.stderr)
+        exception_info = result.get("exception_info")
+        exc = exception_info.get("exception_type") if isinstance(exception_info, dict) else None
+        proposed = result.get("trial_name") or trial.name
+        t.trajectory_id = proposed if isinstance(proposed, str) else trial.name
         t.extra = {**(t.extra or {}), "task_id": result.get("task_name") or trial.name.rsplit("__", 1)[0],
-                   "harbor": {"agent": _agent(result, t), "reward": _reward(trial, result), "exception": exc,
+                   "harbor": {"agent": _agent(result, t), "reward": None if result_error else _reward(trial, result),
+                              "exception": exc, **({"result_error": True} if result_error else {}),
                               **({"dropped": dropped} if dropped else {})}}
-        out.append(t)
-    return out
+        out.append((trial, t))
+    counts = Counter(t.trajectory_id for _, t in out)
+    for trial, t in out:
+        if counts[t.trajectory_id] > 1:
+            suffix = hashlib.sha256(trial.relative_to(src).as_posix().encode()).hexdigest()[:12]
+            t.extra["harbor"]["trial_name"] = t.trajectory_id
+            t.trajectory_id = f"{t.trajectory_id}--{suffix}"
+    return [trajectory for _, trajectory in out]

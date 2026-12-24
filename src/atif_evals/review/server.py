@@ -17,6 +17,7 @@ from pathlib import Path
 
 from .. import atif
 from ..labels import SCHEMA_VERSION
+from .security import local_request, write_private_json
 
 APP = Path(__file__).parent / "app.html"
 
@@ -33,9 +34,9 @@ def _sample(tid: str, path: Path, t) -> dict:
 
 def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHTTPServer:
     data_dir = Path(data_dir)
-    data_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True,mode=0o700,exist_ok=True)
     trajs = atif.load_dir(atif_dir)
-    lock = threading.Lock()
+    lock = threading.RLock()
     defaults = {"annotations": {"schema_version": SCHEMA_VERSION, "annotations": []},
                 "patterns": {"schema_version": SCHEMA_VERSION, "patterns": []},
                 "suggestions": [], "graph": []}
@@ -47,9 +48,7 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
 
     def write(name, obj):
         with lock:
-            tmp = data_dir / f".{name}.json.tmp"
-            tmp.write_text(json.dumps(obj, indent=1, ensure_ascii=False))
-            tmp.replace(data_dir / f"{name}.json")
+            write_private_json(data_dir / f"{name}.json",obj)
 
     def sample_ids():
         ids = read("samples")
@@ -69,6 +68,8 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
             self.wfile.write(b)
 
         def do_GET(self):
+            if not local_request(self):
+                return self.send(403, {"error": "local review only"})
             p = self.path.split("?")[0]
             if p == "/":
                 return self.send(200, APP.read_bytes(), "text/html; charset=utf-8")
@@ -79,11 +80,23 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
             self.send(404, {"error": "not found"})
 
         def do_POST(self):
+            if not local_request(self,write=True):
+                return self.send(403, {"error": "local review only"})
             p = self.path.split("?")[0]
             # Browsers can't send application/json cross-origin without a preflight we never answer.
             if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
                 return self.send(415, {"error": "Content-Type must be application/json"})
-            body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"null")
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 16_000_000:
+                    return self.send(413, {"error": "invalid request length"})
+                body = json.loads(self.rfile.read(length))
+            except (ValueError, TypeError):
+                return self.send(400, {"error": "invalid JSON"})
+            with lock:
+                return self._update(p, body)
+
+        def _update(self, p, body):
             if p == "/api/samples":
                 cur = read("samples") or []
                 write("samples", cur + [i for i in body if i in trajs and i not in cur])

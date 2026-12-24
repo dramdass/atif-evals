@@ -13,6 +13,7 @@ from pathlib import Path
 from inspect_ai.log import read_eval_log
 
 from . import atif
+from .review.security import write_private_json
 
 QUOTE_CHARS = 1200
 
@@ -40,6 +41,7 @@ def _anchor(t, step_id=None):
 def suggest(log, modes: list[str], data_dir: Path, n: int = 20, seed: str = "quick") -> list[dict]:
     """Pick up to n runs per mode, half the scorer flagged and half it didn't, as pending suggestions."""
     data_dir = Path(data_dir)
+    data_dir.mkdir(mode=0o700,parents=True,exist_ok=True)
     rng = random.Random(seed)
     samples = _samples(log)
     out = []
@@ -48,7 +50,10 @@ def suggest(log, modes: list[str], data_dir: Path, n: int = 20, seed: str = "qui
         flagged = [s for s in scored if s.scores[mode].value == 1]
         clean = [s for s in scored if s.scores[mode].value != 1]
         k = min(n // 2, len(flagged))
-        pick = rng.sample(flagged, k) + rng.sample(clean, min(n - k, len(clean)))
+        pick = rng.sample(flagged,k) + rng.sample(clean,min(n-k,len(clean)))
+        if len(pick)<n:
+            rest=[x for x in scored if x not in pick]
+            pick += rng.sample(rest,min(n-len(pick),len(rest)))
         for s in pick:
             path = Path(s.metadata["trajectory"])
             t = atif.load(path)
@@ -63,9 +68,10 @@ def suggest(log, modes: list[str], data_dir: Path, n: int = 20, seed: str = "qui
                         "step_id": step_id, "field": field, "quote": quote, "status": "pending"})
     f = data_dir / "suggestions.json"
     cur = {s["id"]: s for s in (json.loads(f.read_text()) if f.exists() else [])}
+    out=[s for s in out if cur.get(s["id"],{}).get("status") != "labeled"]
     cur.update({s["id"]: s for s in out})
-    f.write_text(json.dumps(list(cur.values()), indent=1, ensure_ascii=False))
+    write_private_json(f,list(cur.values()))
     sf = data_dir / "samples.json"
     old = json.loads(sf.read_text()) if sf.exists() else []
-    sf.write_text(json.dumps(sorted(set(old) | {s["trajectory_id"] for s in out})))
+    write_private_json(sf,sorted(set(old) | {s["trajectory_id"] for s in out}))
     return out

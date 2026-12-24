@@ -7,6 +7,8 @@ code check ask "what did the agent run, and what did it change" without knowing 
 from __future__ import annotations
 
 import re
+import shlex
+from pathlib import PurePosixPath
 from dataclasses import dataclass
 from typing import Iterator
 
@@ -48,6 +50,99 @@ class Edit:
     index: int = 0
 
 
+def _mask_quotes(text: str) -> str:
+    """Retain unquoted command syntax, masking quoted/escaped literals."""
+    out = []
+    quote = None
+    escaped = False
+    for c in text:
+        if escaped:
+            out.append(" ")
+            escaped = False
+        elif c == "\\" and quote != "'":
+            out.append(" ")
+            escaped = True
+        elif quote:
+            out.append(" ")
+            if c == quote:
+                quote = None
+        elif c in ("'", '"'):
+            quote = c
+            out.append(" ")
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+_HEREDOC = re.compile(r"""(?<!<)<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))""")
+
+
+def _shell_parts(command: str) -> list[str]:
+    """Split simple shell lists/pipelines without treating quotes or heredoc data as commands.
+
+    This is a conservative lexer, not a shell interpreter. It never executes input.
+    """
+    lines = []
+    heredocs: list[tuple[str, bool]] = []
+    for line in command.splitlines(keepends=True):
+        if heredocs:
+            delim, strip_tabs = heredocs[0]
+            candidate = line.rstrip("\r\n")
+            if strip_tabs:
+                candidate = candidate.lstrip("\t")
+            if candidate == delim:
+                heredocs.pop(0)
+            continue
+        lines.append(line)
+        masked = _mask_quotes(line)
+        for match in _HEREDOC.finditer(line):
+            if masked[match.start():match.start()+2] == "<<":
+                heredocs.append((next(x for x in match.groups()[1:] if x is not None), bool(match[1])))
+    text = "".join(lines)
+    masked = _mask_quotes(text)
+    parts = []
+    start = 0
+    for m in re.finditer(r"\|\||&&|[;|\n]", masked):
+        part = text[start:m.start()].strip()
+        if part:
+            parts.append(part)
+        start = m.end()
+    part = text[start:].strip()
+    if part:
+        parts.append(part)
+    return parts
+
+
+def _words(part: str) -> list[str]:
+    try:
+        return shlex.split(part, comments=True)
+    except ValueError:
+        return []
+
+
+def _command_head(part: str) -> tuple[str, list[str]]:
+    words = _words(part)
+    while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+        words.pop(0)
+    if not words:
+        return "", []
+    if PurePosixPath(words[0]).name == "env" and len(words) > 1:
+        rest = words[1:]
+        while rest and (rest[0] in {"-i", "--ignore-environment", "--"} or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", rest[0])):
+            rest.pop(0)
+        if rest:
+            return rest[0], rest[1:]
+    if PurePosixPath(words[0]).name in {"command", "time"} and len(words) > 1 and not words[1].startswith("-"):
+        return words[1], words[2:]
+    return words[0], words[1:]
+
+
+def _file_redirect(part: str) -> bool:
+    masked = _mask_quotes(part)
+    # File targets, not descriptor duplication. Scratch streams are excluded.
+    return bool(re.search(r">>?(?![>&])\s*(?![>&]|/(?:tmp|dev)/|\S*/\.blackboard/)\S+", masked))
+
+
 def _calls(t: Trajectory):
     """(step_id, call, output) for every tool call. A result linked by source_call_id goes to its call;
     a step's unlinked results (Terminus shows one screen per batch) go to the step's last call."""
@@ -83,40 +178,59 @@ def edits(t: Trajectory) -> Iterator[Edit]:
             continue
         args = c.arguments if isinstance(c.arguments, dict) else {}
         text = next((args[k] for k in COMMAND_KEYS if isinstance(args.get(k), str)), "")
-        if SHELL_EDIT.search(text):
+        if any(SHELL_EDIT.search(_mask_quotes(part).strip()) or _file_redirect(part) for part in _shell_parts(text)):
             yield Edit(step_id, "shell", n)
 
 
 def read_only(command: str) -> bool:
-    """True when every command in a shell pipeline or list only reads or prints."""
-    parts = [p.strip() for p in re.split(r"\|\||&&|[|;\n]", command) if p.strip()]
-    def reads(p):
-        w = p.split()
-        if w[0] in EDITS_WITH_I:
-            return not any(x.startswith("-i") or x == "inplace" for x in w[1:])
-        if w[0] == "git":
-            sub = next((x for x in w[1:] if not x.startswith("-") and "=" not in x), "")
-            return sub in GIT_READS
-        return w[0] in READ_ONLY
+    """True only for recognized read/inspection commands in a simple shell list."""
+    parts = _shell_parts(command)
+    def reads(part):
+        head, args = _command_head(part)
+        name = PurePosixPath(head).name if head else ""
+        if _file_redirect(part):
+            return False
+        if name == "find" and any(x in {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf"} for x in args):
+            return False
+        if name == "sort" and any(x == "-o" or x.startswith("--output") for x in args):
+            return False
+        if name in EDITS_WITH_I:
+            return not any(x.startswith("-i") or x == "inplace" for x in args)
+        if name == "git":
+            sub = next((x for x in args if not x.startswith("-") and "=" not in x), "")
+            return sub in GIT_READS and not any(x.startswith("--output") for x in args)
+        return name in READ_ONLY
     return bool(parts) and all(reads(p) for p in parts)
 
 
-RUNS_CODE = re.compile(r"(?:^|[;&|(\s])(?:/[\w./-]*/)?(?:python3?|perl|node|deno|bun|Rscript|ruby|julia|php|java|"
-                       r"bash\s+\S|sh\s+\S|pytest|py\.test|make|cmake|ctest|cargo|go\s+(?:run|test|build)|npm|npx|yarn|pnpm|"
-                       r"gcc|g\+\+|clang|rustc|javac|mvn|gradle|curl|wget|\.\./[\w./-]+|\./[\w./-]+|/app/[\w./-]+\.(?:sh|py|out|bin))\b", re.M)
+RUN_COMMANDS = {"perl", "node", "deno", "bun", "Rscript", "ruby", "julia", "php", "java",
+                "bash", "sh", "pytest", "py.test", "make", "cmake", "ctest", "cargo",
+                "npm", "npx", "yarn", "pnpm", "gcc", "g++", "clang", "rustc", "javac",
+                "mvn", "gradle", "curl", "wget", "coqc", "lean", "dafny"}
 
 
 def inert(command: str) -> bool:
-    """True for empty input, control keys such as C-c, and cleanup commands like rm or chmod."""
+    """True for empty input, control keys and a list of recognized cleanup commands."""
     if re.fullmatch(r"\s*(C-[a-z]\s*)*", command):
         return True
-    parts = [p.strip() for p in re.split(r"\|\||&&|[|;\n]", command) if p.strip()]
-    return all(p.split()[0] in INERT for p in parts)
+    parts = _shell_parts(command)
+    return bool(parts) and all(PurePosixPath(_command_head(p)[0]).name in INERT for p in parts)
 
 
 def runs_code(command: str) -> bool:
-    """True when a command executes code: an interpreter, a build or test tool, a request, or a local program."""
-    return bool(RUNS_CODE.search(command))
+    """Recognize executable command heads, not source or text printed by shell commands."""
+    for part in _shell_parts(command):
+        head, args = _command_head(part)
+        name = PurePosixPath(head).name if head else ""
+        if re.fullmatch(r"python(?:3(?:\.\d+)?)?", name) or name in RUN_COMMANDS:
+            return True
+        if name == "go" and args and args[0] in {"run", "test", "build"}:
+            return True
+        if name == "uv" and args and args[0] == "run":
+            return True
+        if head.startswith(("./", "../")) or (head.startswith("/app/") and PurePosixPath(head).suffix in {".sh",".py",".out",".bin"}):
+            return True
+    return False
 
 
 def final_message(t: Trajectory) -> str:

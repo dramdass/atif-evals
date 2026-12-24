@@ -58,6 +58,15 @@ Claude history and Antigravity message projections label partial captures
 explicitly, since they cannot establish tool actions or task outcomes that
 were not recorded. Outcome evaluation rejects partial captures.
 
+The `interaction.iter_windows` API takes a validated trajectory or its
+JSON representation. It accepts a caller's ordered user-step indices and
+returns the range from each input to the next input or the end of capture.
+A window has one capture class and one action class. Partial captures have
+no observable tool action. Observable windows have four action labels: verification-like call,
+other tool call, response only, and no recorded response. The verification marker is a lexical signal, not
+a check result. Analytics assigns intent labels and aggregates these
+windows. It does not infer actions that the capture lacks.
+
 A classification review bundle contains an ATIF window per human input and
 a manifest of predictions, closed classes, focus steps, session-group IDs
 and sampling cohorts. The classifier and its data gathering are caller

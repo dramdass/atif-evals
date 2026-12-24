@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import atif, splits
+from .review.security import local_request
 
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 COHORTS = {"representative", "diagnostic"}
@@ -62,6 +63,8 @@ class ReviewBundle:
         self.lock = threading.RLock()
         self.labels_path = self.root / "classification-labels.json"
         self.labels = {}
+        if self.labels_path.is_symlink():
+            raise ValueError("classification label file must not be a symlink")
         if self.labels_path.exists():
             doc = json.loads(self.labels_path.read_text())
             if set(doc) != {"schema", "labels"} or doc["schema"] != "atif-classification-labels/v1":
@@ -163,10 +166,12 @@ def make_review_server(bundle: ReviewBundle, port: int=8766):
             self.end_headers()
             self.wfile.write(blob)
         def do_GET(self):
+            if not local_request(self):return self.send(403,{"error":"local review only"})
             if self.path=="/":return self.send(200,APP.read_bytes(),"text/html; charset=utf-8")
             if self.path=="/api/review":return self.send(200,bundle.blind())
             return self.send(404,{"error":"not found"})
         def do_POST(self):
+            if not local_request(self,write=True):return self.send(403,{"error":"local review only"})
             if self.path!="/api/label":return self.send(404,{"error":"not found"})
             if self.headers.get("Content-Type","").split(";")[0]!="application/json":
                 return self.send(415,{"error":"application/json required"})
