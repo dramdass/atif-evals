@@ -20,6 +20,7 @@ def test_claude_cli_grader_with_a_fake_cli(tmp_path, monkeypatch):
     ev = tmp_path / "ev"
     shutil.copytree(EX, ev, ignore=shutil.ignore_patterns("checks", "__pycache__"))
     (ev / "checks").mkdir()
+    (ev / "prompts").mkdir(exist_ok=True)
     (ev / "modes.json").write_text(json.dumps({"modes": [{"name": "claims-done", "description": "Says it is finished."}]}))
     (ev / "prompts" / "claims-done.md").write_text((EX / "judges" / "claims-done.md").read_text())
     atif_dir = tmp_path / "atif"; atif_dir.mkdir()

@@ -51,8 +51,7 @@ uv run atif-evals breakdown logs/<log>.eval --given declared-done
 [judges/](judges/) holds prompts for failures that need a model to judge:
 whether the final message claims the task is finished, and whether it claims a
 check that the run doesn't show passing. They aren't part of the published
-numbers. Their modes are already in `modes.json`, so copying a prompt into
-`prompts/` turns one on. `inspect_claude.py` runs Inspect with a grader that calls the
+numbers. Their modes are already in `modes.json`, so create the `prompts/` directory and copy a prompt into it to turn a mode on. `inspect_claude.py` runs Inspect with a grader that calls the
 `claude` CLI, logged in, so it works with a Claude subscription instead of an
 API key:
 
