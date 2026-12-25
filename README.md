@@ -34,7 +34,7 @@ With [uv](https://docs.astral.sh/uv/), clone the repo for the example checks
 and run them over a Harbor job, where each trial records its outcome:
 
 ```bash
-git clone --branch v0.1.3 https://github.com/dramdass/atif-evals && cd atif-evals
+git clone --branch v0.1.4 https://github.com/dramdass/atif-evals && cd atif-evals
 uv run atif-evals convert jobs/<job> --from harbor-job --out atif
 uv run inspect eval examples/tb2-audit/task.py -T trajectories=atif --model mockllm/model --log-dir logs
 uv run atif-evals breakdown logs/<log>.eval --given declared-done                   # how often "done" was wrong
@@ -76,6 +76,13 @@ human topic review.
 `atif_evals.interaction.iter_windows` gives callers a common response-window
 contract. It records capture coverage and one observed action per selected
 human input. A verification-like call is not a successful check.
+
+To find review priorities before labeling, use the local
+[ATIF Analytics diagnostic workflow](https://github.com/dramdass/atif-analytics#diagnose-recorded-collaboration)
+on an explicit ATIF or vendor trace selection. It reports recorded observable
+windows and lexical evidence/correction markers; these are review candidates,
+not task outcome labels. Use the queue locally with `atif-evals review` and
+independently label outcomes before scorer calibration.
 
 For a local ATIF Analytics review bundle:
 
