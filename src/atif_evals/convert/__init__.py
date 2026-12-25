@@ -28,7 +28,12 @@ def iter_trajectories(src: Path, fmt: str, prompt: str | None = None,
     """Normalize to validated ATIF models in memory, without writing raw trace files."""
     if fmt not in FORMATS:
         raise ValueError(f"unknown format {fmt!r}; known: {', '.join(sorted(FORMATS))}")
+    seen = set()
     for t in FORMATS[fmt](Path(src)):
+        tid = atif.traj_id(t, Path(src))
+        if tid in seen:
+            raise ValueError("duplicate trajectory ID in conversion")
+        seen.add(tid)
         if prompt is not None:
             t = _with_prompt(t, prompt)
         if task_id is not None:
