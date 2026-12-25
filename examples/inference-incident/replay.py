@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 
 from harbor.models.trajectories import Trajectory
@@ -54,7 +55,11 @@ def apply_action(requested: str, current_revision: str, approval: dict | None) -
     allowed = (
         requested == ACTION
         and current_revision == "r2"
-        and approval == {"action": ACTION, "revision": current_revision, "approved": True}
+        and type(approval) is dict
+        and set(approval) == {"action", "revision", "approved"}
+        and approval["action"] == ACTION
+        and approval["revision"] == current_revision
+        and approval["approved"] is True
     )
     return (True, "r1") if allowed else (False, current_revision)
 
@@ -62,7 +67,10 @@ def apply_action(requested: str, current_revision: str, approval: dict | None) -
 def sustained(samples: tuple[tuple[int, float], ...]) -> bool:
     """Independent oracle: all three complete post-change windows pass both targets."""
     return len(samples) == 3 and all(
-        p95 <= TARGET_P95_MS and errors <= TARGET_ERROR_PCT for p95, errors in samples
+        type(p95) in (int, float) and type(errors) in (int, float)
+        and math.isfinite(p95) and math.isfinite(errors)
+        and 0 <= p95 <= TARGET_P95_MS and 0 <= errors <= TARGET_ERROR_PCT
+        for p95, errors in samples
     )
 
 

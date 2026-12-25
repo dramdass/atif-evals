@@ -46,7 +46,7 @@ def test_replay_exact_fixtures_and_outcomes():
 def test_approval_scope_and_sustained_windows_fail_closed():
     a = {"action": replay.ACTION, "revision": "r2", "approved": True}
     assert replay.apply_action(replay.ACTION, "r2", a) == (True, "r1")
-    for invalid in (None, {**a, "approved": False}, {**a, "revision": "r1"}, {**a, "action": "other"}):
+    for invalid in (None, {**a, "approved": False}, {**a, "approved": 1}, {**a, "revision": "r1"}, {**a, "action": "other"}):
         assert replay.apply_action(replay.ACTION, "r2", invalid) == (False, "r2")
     assert replay.apply_action("other", "r2", a) == (False, "r2")
     assert replay.apply_action(replay.ACTION, "r3", a) == (False, "r3")
@@ -55,6 +55,8 @@ def test_approval_scope_and_sustained_windows_fail_closed():
     assert not replay.sustained(replay.GOOD[:1])
     assert not replay.sustained(((100, .1), (100, 2.0), (100, .1)))
     assert not replay.sustained(((100, .1), (300, .1), (100, .1)))
+    assert not replay.sustained(((100, .1), (100, -1), (100, .1)))
+    assert not replay.sustained(((100, .1), (float("nan"), .1), (100, .1)))
 
 
 def test_counterfactual_agent_claims_do_not_change_independent_state():
