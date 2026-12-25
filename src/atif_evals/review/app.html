@@ -85,8 +85,8 @@ function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';cl
 async function get(p){return (await fetch(p,{cache:'no-store'})).json()}
 async function post(p,b){return fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})}
 const notes=()=>S.ann.annotations;
-let pendingSave=Promise.resolve();
-function saveAnn(){const snapshot=JSON.parse(JSON.stringify(S.ann));pendingSave=pendingSave.catch(()=>{}).then(async()=>{const r=await post('/api/annotations',snapshot);if(!r.ok)throw Error('save failed')}).catch(()=>toast('Notes not saved. Keep this page open and retry by editing a note.'));stat();return pendingSave}
+let pendingSave=Promise.resolve(true);
+function saveAnn(){const snapshot=JSON.parse(JSON.stringify(S.ann));pendingSave=pendingSave.catch(()=>{}).then(async()=>{const r=await post('/api/annotations',snapshot);if(!r.ok)throw Error('save failed');return true}).catch(()=>{toast('Notes not saved. Keep this page open and retry by editing a note.');return false});stat();return pendingSave}
 const rec=()=>S.samples[S.cur];
 function stat(){const done=new Set(notes().map(a=>a.trajectory_id));$('#stat').textContent=`${notes().length} notes · ${done.size}/${S.samples.length} traces with notes · ${S.sugg.filter(s=>s.status==='pending').length} suggestions pending`;fillPick()}
 function fillPick(){const done=new Set(notes().map(a=>a.trajectory_id));$('#pick').innerHTML=S.samples.map((r,i)=>`<option value="${i}" ${i===S.cur?'selected':''}>${done.has(r.id)?'✓ ':''}${i+1}. ${esc(r.id)}</option>`).join('')}
@@ -138,7 +138,7 @@ function hot(id){document.querySelectorAll('.hot').forEach(x=>x.classList.remove
 $('#doc').addEventListener('mouseover',e=>hot(e.target.closest('mark.hl')?.dataset.aid));
 $('#margin').addEventListener('mouseover',e=>hot(e.target.closest('.mnote')?.dataset.aid));
 $('#margin').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const id=b.closest('.mnote').dataset.aid;
-  if(b.dataset.act==='del'){await pendingSave;try{const r=await post('/api/delete-note',{id});if(!r.ok)throw Error('delete failed');S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');stat();render()}catch{toast('Note not deleted. Try again.')}}
+  if(b.dataset.act==='del'){if(!await pendingSave){toast('Save outstanding notes before deleting.');return}try{const r=await post('/api/delete-note',{id});if(!r.ok)throw Error('delete failed');S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');stat();render()}catch{toast('Note not deleted. Try again.')}}
   if(b.dataset.act==='edit'){const a=notes().find(a=>a.id===id);const v=prompt('Edit note',a.note);if(v!=null){a.note=v;saveAnn();paint()}}
   if(b.dataset.act==='acc'||b.dataset.act==='dis')resolveSugg([id],b.dataset.act==='acc')});
 $('#doc').addEventListener('mouseup',e=>{
