@@ -89,3 +89,24 @@ def test_schema_version_required(tmp_path):
     (ddir / "patterns.json").write_text(json.dumps({"patterns": []}))
     with pytest.raises(labels.LabelError):
         labels.load_labels(ddir)
+
+
+@pytest.mark.parametrize("notes,patterns", [
+    ([note("a1", "r1"), note("a1", "r2")], [mode("grep", ["a1"], ["r1"])]),
+    ([note("a1", "r1")], [mode("grep", ["a1"], ["r1"]), mode("grep", [], ["r1"])]),
+    ([], [mode("grep", ["missing"], ["r1"])]),
+])
+def test_invalid_label_references_fail_closed(tmp_path, notes, patterns):
+    adir, ddir = setup_data(tmp_path, notes, patterns)
+    assert main(["check", str(adir), "--labels", str(ddir)]) == 1
+    assert main(["build", str(adir), "--labels", str(ddir), "--out", str(tmp_path / "benchmark")]) == 1
+    assert not (tmp_path / "benchmark" / "dataset.jsonl").exists()
+
+
+def test_unresolved_positive_is_not_negative(tmp_path):
+    adir, ddir = setup_data(tmp_path, [note("ghost", "r1", quote="not in the trace")],
+                            [mode("grep", ["ghost"], ["r1", "r2"])])
+    m, unplaced = matrix(adir, ddir)
+    assert len(unplaced) == 1
+    assert m["r1"]["grep"] is None
+    assert m["r2"]["grep"] is False

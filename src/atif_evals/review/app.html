@@ -85,8 +85,8 @@ function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';cl
 async function get(p){return (await fetch(p,{cache:'no-store'})).json()}
 async function post(p,b){return fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})}
 const notes=()=>S.ann.annotations;
-const KEY=()=>'atif-ann:'+S.samples.map(r=>r.id).sort().join(',').slice(0,500);
-function saveAnn(){localStorage.setItem(KEY(),JSON.stringify(S.ann));post('/api/annotations',S.ann);stat()}
+let pendingSave=Promise.resolve();
+function saveAnn(){const snapshot=JSON.parse(JSON.stringify(S.ann));pendingSave=pendingSave.catch(()=>{}).then(async()=>{const r=await post('/api/annotations',snapshot);if(!r.ok)throw Error('save failed')}).catch(()=>toast('Notes not saved. Keep this page open and retry by editing a note.'));stat();return pendingSave}
 const rec=()=>S.samples[S.cur];
 function stat(){const done=new Set(notes().map(a=>a.trajectory_id));$('#stat').textContent=`${notes().length} notes · ${done.size}/${S.samples.length} traces with notes · ${S.sugg.filter(s=>s.status==='pending').length} suggestions pending`;fillPick()}
 function fillPick(){const done=new Set(notes().map(a=>a.trajectory_id));$('#pick').innerHTML=S.samples.map((r,i)=>`<option value="${i}" ${i===S.cur?'selected':''}>${done.has(r.id)?'✓ ':''}${i+1}. ${esc(r.id)}</option>`).join('')}
@@ -134,11 +134,11 @@ function layout(its){const top0=$('#margin').getBoundingClientRect().top;let las
   its.filter(a=>a._n).sort((x,y)=>x._m.getBoundingClientRect().top-y._m.getBoundingClientRect().top).forEach(a=>{let y=Math.max(a._m.getBoundingClientRect().top-top0,last+8);a._n.style.top=y+'px';last=y+a._n.offsetHeight})}
 window.addEventListener('resize',()=>S.view==='content'&&paint());
 document.addEventListener('toggle',()=>S.view==='content'&&paint(),true);
-function hot(id){document.querySelectorAll('.hot').forEach(x=>x.classList.remove('hot'));if(id)document.querySelectorAll(`[data-aid="${id}"]`).forEach(x=>x.classList.add('hot'))}
+function hot(id){document.querySelectorAll('.hot').forEach(x=>x.classList.remove('hot'));if(id)document.querySelectorAll(`[data-aid="${CSS.escape(id)}"]`).forEach(x=>x.classList.add('hot'))}
 $('#doc').addEventListener('mouseover',e=>hot(e.target.closest('mark.hl')?.dataset.aid));
 $('#margin').addEventListener('mouseover',e=>hot(e.target.closest('.mnote')?.dataset.aid));
-$('#margin').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;const id=b.closest('.mnote').dataset.aid;
-  if(b.dataset.act==='del'){S.ann.annotations=notes().filter(a=>a.id!==id);saveAnn();paint()}
+$('#margin').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const id=b.closest('.mnote').dataset.aid;
+  if(b.dataset.act==='del'){await pendingSave;try{const r=await post('/api/delete-note',{id});if(!r.ok)throw Error('delete failed');S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');stat();render()}catch{toast('Note not deleted. Try again.')}}
   if(b.dataset.act==='edit'){const a=notes().find(a=>a.id===id);const v=prompt('Edit note',a.note);if(v!=null){a.note=v;saveAnn();paint()}}
   if(b.dataset.act==='acc'||b.dataset.act==='dis')resolveSugg([id],b.dataset.act==='acc')});
 $('#doc').addEventListener('mouseup',e=>{
@@ -163,7 +163,7 @@ function resolveSugg(ids,accept){const upd=[];
 function hull(P){P=P.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);if(P.length<3)return P;const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);const lo=[],up=[];
   for(const p of P){while(lo.length>=2&&cr(lo.at(-2),lo.at(-1),p)<=0)lo.pop();lo.push(p)}for(const p of P.slice().reverse()){while(up.length>=2&&cr(up.at(-2),up.at(-1),p)<=0)up.pop();up.push(p)}
   return lo.slice(0,-1).concat(up.slice(0,-1))}
-function renderMap(){const G=S.graph;if(!G.length){$('#map').innerHTML='<p class="empty">No map yet. The error-discovery skill writes graph.json ({id, x, y, cluster}) after clustering.</p>';return}
+function renderMap(){const G=Array.isArray(S.graph)?S.graph.filter(g=>g&&typeof g.id==="string"&&Number.isFinite(g.x)&&Number.isFinite(g.y)&&Number.isSafeInteger(g.cluster)&&g.cluster>=0):[];if(!G.length){$('#map').innerHTML='<p class="empty">No map yet. The error-discovery skill writes graph.json ({id, x, y, cluster}) after clustering.</p>';return}
   const W=Math.min(1000,innerWidth-40),H=Math.min(680,innerHeight-120),pad=30,xs=G.map(g=>g.x),ys=G.map(g=>g.y),[x0,x1,y0,y1]=[Math.min(...xs),Math.max(...xs),Math.min(...ys),Math.max(...ys)];
   const sx=x=>pad+(x-x0)/(x1-x0||1)*(W-2*pad),sy=y=>H-pad-(y-y0)/(y1-y0||1)*(H-2*pad),inS=new Map(S.samples.map((r,i)=>[r.id,i])),ann=new Set(notes().map(a=>a.trajectory_id));
   let s=`<svg width="${W}" height="${H}">`;
@@ -171,15 +171,15 @@ function renderMap(){const G=S.graph;if(!G.length){$('#map').innerHTML='<p class
   for(const g of G){const samp=inS.has(g.id),r=samp?8:4.5;s+=`<circle class="pt" data-id="${esc(g.id)}" cx="${sx(g.x)}" cy="${sy(g.y)}" r="${r}" fill="${ann.has(g.id)?'#f97316':CL[g.cluster%10]}" ${samp?'stroke="#1c1917" stroke-width="2"':'stroke="#fff"'} style="cursor:${samp?'pointer':'default'}"/>`}
   $('#map').innerHTML=s+'</svg>';const tip=$('#tip');
   $('#map').querySelectorAll('.pt').forEach(el=>{const g=G.find(g=>String(g.id)===el.dataset.id);
-    el.onmousemove=e=>{tip.style.display='block';tip.style.left=e.clientX+12+'px';tip.style.top=e.clientY+12+'px';tip.innerHTML=`<b>${esc(g.id)}</b><br>cluster ${g.cluster} · ${notes().filter(a=>a.trajectory_id===g.id).length} notes`};
+    el.onmousemove=e=>{tip.style.display='block';tip.style.left=e.clientX+12+'px';tip.style.top=e.clientY+12+'px';tip.innerHTML=`<b>${esc(g.id)}</b><br>cluster ${esc(g.cluster)} · ${notes().filter(a=>a.trajectory_id===g.id).length} notes`};
     el.onmouseleave=()=>tip.style.display='none';el.onclick=()=>{if(inS.has(g.id)){tip.style.display='none';S.cur=inS.get(g.id);show('content')}}})}
-function goto(tid,aid){const i=S.samples.findIndex(r=>r.id===tid);if(i<0)return;S.cur=i;show('content');setTimeout(()=>{const m=document.querySelector(`mark.hl[data-aid="${aid}"]`);if(m){m.scrollIntoView({block:'center'});hot(aid)}},50)}
+function goto(tid,aid){const i=S.samples.findIndex(r=>r.id===tid);if(i<0)return;S.cur=i;show('content');setTimeout(()=>{const m=document.querySelector(`mark.hl[data-aid="${CSS.escape(aid)}"]`);if(m){m.scrollIntoView({block:'center'});hot(aid)}},50)}
 function renderProgress(){const byId=new Map(notes().map(a=>[a.id,a]));
   const modes=S.pat.patterns.map(p=>({...p,anns:(p.annotation_ids||[]).map(i=>byId.get(i)).filter(Boolean)})).sort((a,b)=>b.anns.length-a.anns.length);
-  $('#modes').innerHTML=modes.length?modes.map((m,i)=>`<div class="mode" style="flex:${Math.max(1,m.anns.length)} 1 ${140+m.anns.length*40}px;background:${CL[i%10]}33;border:1px solid ${CL[i%10]}"><h3>${esc(m.name)} <span style="color:var(--muted);font-weight:400">(${m.anns.length} notes · checked ${(m.checked||[]).length})</span></h3><div class="desc">${esc(m.description||'')}</div><ul style="padding-left:16px;margin:4px 0 0">${m.anns.map(a=>`<li data-t="${esc(a.trajectory_id)}" data-a="${a.id}">${esc(a.note)}</li>`).join('')}</ul></div>`).join(''):`<p class="empty">No failure modes yet (${notes().length} notes).</p>`;
+  $('#modes').innerHTML=modes.length?modes.map((m,i)=>`<div class="mode" style="flex:${Math.max(1,m.anns.length)} 1 ${140+m.anns.length*40}px;background:${CL[i%10]}33;border:1px solid ${CL[i%10]}"><h3>${esc(m.name)} <span style="color:var(--muted);font-weight:400">(${m.anns.length} notes · checked ${(m.checked||[]).length})</span></h3><div class="desc">${esc(m.description||'')}</div><ul style="padding-left:16px;margin:4px 0 0">${m.anns.map(a=>`<li data-t="${esc(a.trajectory_id)}" data-a="${esc(a.id)}">${esc(a.note)}</li>`).join('')}</ul></div>`).join(''):`<p class="empty">No failure modes yet (${notes().length} notes).</p>`;
   $('#modes').querySelectorAll('li').forEach(li=>li.onclick=()=>goto(li.dataset.t,li.dataset.a));
   const pend=S.sugg.filter(s=>s.status==='pending');
-  $('#sugg').innerHTML=pend.length?`<div style="margin-bottom:8px"><label><input type="checkbox" id="sall" checked> Select all</label> <button id="sacc">Accept selected</button> <button id="sdis">Dismiss selected</button></div><table>${pend.map(s=>`<tr><td><input type="checkbox" class="sck" value="${s.id}" checked></td><td><b>${esc(s.mode||'')}</b><br>${esc(s.note)}</td><td class="qt" data-t="${esc(s.trajectory_id)}" data-a="${s.id}">“${esc((s.quote||'').slice(0,160))}”</td><td style="color:var(--muted)">${esc(s.trajectory_id)}</td></tr>`).join('')}</table>`:'<p class="empty">No pending suggestions.</p>';
+  $('#sugg').innerHTML=pend.length?`<div style="margin-bottom:8px"><label><input type="checkbox" id="sall" checked> Select all</label> <button id="sacc">Accept selected</button> <button id="sdis">Dismiss selected</button></div><table>${pend.map(s=>`<tr><td><input type="checkbox" class="sck" value="${esc(s.id)}" checked></td><td><b>${esc(s.mode||'')}</b><br>${esc(s.note)}</td><td class="qt" data-t="${esc(s.trajectory_id)}" data-a="${esc(s.id)}">“${esc((s.quote||'').slice(0,160))}”</td><td style="color:var(--muted)">${esc(s.trajectory_id)}</td></tr>`).join('')}</table>`:'<p class="empty">No pending suggestions.</p>';
   if(pend.length){$('#sall').onchange=e=>document.querySelectorAll('.sck').forEach(c=>c.checked=e.target.checked);const chosen=()=>[...document.querySelectorAll('.sck:checked')].map(c=>c.value);
     $('#sacc').onclick=()=>resolveSugg(chosen(),true);$('#sdis').onclick=()=>resolveSugg(chosen(),false);document.querySelectorAll('.qt').forEach(td=>td.onclick=()=>goto(td.dataset.t,td.dataset.a))}}
 function quickQ(){return S.sugg.filter(s=>s.status==='pending'&&s.verdict)}
@@ -219,8 +219,6 @@ async function poll(first){const [sm,sg,pt,gr]=await Promise.all([get('/api/samp
   if(!first){if(newS>0)toast(`${newS} trajectories added to the sample`);if(newP>oldP)toast(`${newP-oldP} new agent suggestions`)}
   if(changed&&!first&&!S.pending&&!getSelection().toString())render();stat()}
 (async()=>{S.ann=await get('/api/annotations');await poll(true);
-  if(!notes().length){const bk=JSON.parse(localStorage.getItem(KEY())||'null'),ids=new Set(S.samples.map(r=>r.id));
-    const mine=(bk?.annotations||[]).filter(a=>ids.has(a.trajectory_id));if(mine.length){S.ann={schema_version:1,annotations:mine};saveAnn();toast('Restored notes from local backup')}}
   show(quickQ().length?'quick':'content');setInterval(poll,5000)})();
 </script>
 </body>

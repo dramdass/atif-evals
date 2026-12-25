@@ -17,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import atif, splits
-from .review.security import local_request
+from .review.security import local_request, review_headers
 
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 COHORTS = {"representative", "diagnostic"}
@@ -162,6 +162,8 @@ def make_review_server(bundle: ReviewBundle, port: int=8766):
             self.send_response(status)
             self.send_header("Content-Type",ctype)
             self.send_header("Cache-Control","no-store")
+            if ctype.startswith("text/html"):
+                review_headers(self, blob)
             self.send_header("Content-Length",str(len(blob)))
             self.end_headers()
             self.wfile.write(blob)

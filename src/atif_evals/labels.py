@@ -52,10 +52,21 @@ def _read(path: Path, key: str) -> list:
 def load_labels(d: Path) -> LabelSet:
     d = Path(d)
     try:
-        return LabelSet(annotations=_read(d / "annotations.json", "annotations"),
+        ls = LabelSet(annotations=_read(d / "annotations.json", "annotations"),
                         patterns=_read(d / "patterns.json", "patterns"))
     except ValidationError as e:
         raise LabelError(f"{d}: {e}") from e
+    ids = [a.id for a in ls.annotations]
+    names = [p.name for p in ls.patterns]
+    if len(set(ids)) != len(ids):
+        raise LabelError("duplicate annotation IDs")
+    if len(set(names)) != len(names):
+        raise LabelError("duplicate failure mode names")
+    known = set(ids)
+    for p in ls.patterns:
+        if set(p.annotation_ids) - known:
+            raise LabelError(f"failure mode {p.name!r} references missing annotation IDs")
+    return ls
 
 
 def _place(a: Annotation, t) -> Annotation | None:
@@ -92,10 +103,13 @@ def resolve(ls: LabelSet, trajs: dict) -> tuple[list[Annotation], list[Annotatio
 def label_matrix(ls: LabelSet, placed: list[Annotation], trajs: dict) -> dict[str, dict[str, bool | None]]:
     """trajectory id -> mode -> True (failure present), False (checked, no note) or None (unlabeled)."""
     on = {a.id: a.trajectory_id for a in placed}
+    unresolved = {a.id: a.trajectory_id for a in ls.annotations if a.id not in on}
     out: dict[str, dict[str, bool | None]] = {tid: {} for tid in trajs}
     for p in ls.patterns:
         hit = {on[i] for i in p.annotation_ids if i in on}
-        checked = set(p.checked)
+        # A positive whose evidence disappeared cannot become a verified negative.
+        uncertain = {unresolved[i] for i in p.annotation_ids if i in unresolved}
+        checked = set(p.checked) - uncertain
         for tid in trajs:
             out[tid][p.name] = True if tid in hit else (False if tid in checked else None)
     return out

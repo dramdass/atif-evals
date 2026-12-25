@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .. import atif
 from ..labels import SCHEMA_VERSION
-from .security import local_request, write_private_json
+from .security import local_request, review_headers, write_private_json
 
 APP = Path(__file__).parent / "app.html"
 
@@ -63,6 +63,8 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
+            if ctype.startswith("text/html"):
+                review_headers(self, b)
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
@@ -107,6 +109,24 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 if unknown:
                     return self.send(400, {"error": f"notes for trajectories not in this directory: {unknown[:5]}"})
                 write(p.rsplit("/", 1)[1], body)
+            elif p == "/api/delete-note":
+                aid = body.get("id") if isinstance(body, dict) else None
+                ann, pats = read("annotations"), read("patterns")
+                note = next((a for a in ann["annotations"] if a["id"] == aid), None)
+                if note is None:
+                    return self.send(400, {"error": "unknown annotation"})
+                # Remove the positive anchor and checked flag together, so a
+                # deleted note never silently turns into a negative label.
+                for pat in pats["patterns"]:
+                    if aid in pat.get("annotation_ids", []):
+                        pat["annotation_ids"] = [i for i in pat["annotation_ids"] if i != aid]
+                        pat["checked"] = [tid for tid in pat.get("checked", [])
+                                          if tid != note["trajectory_id"]]
+                ann["annotations"] = [a for a in ann["annotations"] if a["id"] != aid]
+                # If interrupted after the first write, the old note is
+                # unassigned rather than an invalid reference or false negative.
+                write("patterns", pats)
+                write("annotations", ann)
             elif p == "/api/suggestions":
                 cur = {s["id"]: s for s in read("suggestions")}
                 for s in body:
