@@ -50,6 +50,12 @@ and they don't call a model. `atif-evals convert --help` lists the other
 source formats, and [harnesses/](harnesses/README.md) has recipes that convert
 Claude Code and Pi sessions as they end.
 
+## Synthetic inference incident replay
+
+The [incident replay example](examples/inference-incident/README.md) separates candidate
+diagnosis, approval, mutation and independently verified recovery. It uses synthetic
+inputs and runs offline without a model.
+
 ## Judges and labels
 
 Some failures need a model to judge them, such as "claims a test passed that
