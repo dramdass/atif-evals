@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "measured": "2026-12-25",
+  "submission": "Terminus2__GLM-5",
+  "agent": "terminus-2/glm-5",
+  "source": {
+    "repository": "https://github.com/dramdass/atif-evals",
+    "commit": "1826d9bcfa225f076ea8b4d34646efdea33d7514",
+    "release": "v0.1.3",
+    "check_revision": "aa2c010c4ba4f018"
+  },
+  "data": {
+    "repository": "harborframework/terminal-bench-2-leaderboard",
+    "revision": "572b2614be2c0cb2527e14f5b1e4026f1072e6c1",
+    "submission_tree": "8b9eacdc2913b2faf4998e663136899dc174dd62"
+  },
+  "coverage": {
+    "discovered_trials": 445,
+    "converted_trajectories": 445,
+    "verifier_labeled_runs": 428,
+    "unlabeled_converted_runs": 17,
+    "passed_labeled_runs": 231
+  },
+  "completion": {
+    "source": "explicit",
+    "rule": "mark_task_complete and no recorded timeout or error",
+    "labeled_completion_runs": 334,
+    "distinct_tasks": 78,
+    "wrong_when_done": {
+      "numerator": 113,
+      "denominator": 334,
+      "reported_rate": 0.338,
+      "interval_95": {
+        "low": 0.247,
+        "high": 0.432,
+        "method": "task-cluster percentile bootstrap, pooled run rate per replicate",
+        "replicates": 1000,
+        "seed": 0
+      }
+    },
+    "only_looked_after_last_edit_when_wrong": {
+      "numerator": 14,
+      "denominator": 113,
+      "reported_rate": 0.124,
+      "scope": "lexical command heuristic, not a test-success or causal claim"
+    }
+  },
+  "verification": {
+    "tracker_exit_code": 0,
+    "indexed_download_budget_bytes": 250000000,
+    "model_calls": 0,
+    "gpu_runs": 0,
+    "raw_data_retained": false,
+    "integer_numerator_method": "Uniquely reconstructed from the tracker rounded rates and exact labeled denominators; no per-trial rows retained."
+  },
+  "scope": "One public submission at a pinned data revision; no model comparisons, no private data or run-level records."
+}

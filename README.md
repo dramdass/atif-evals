@@ -21,7 +21,7 @@ share of runs that failed the verifier after declaring completion. For agents
 outside Terminus, completion is inferred from clean termination. The tracker
 records discovery, conversion, and verifier coverage independently and
 resamples tasks for intervals. See the [results](examples/tb2-audit/results/README.md)
-for the measured submissions.
+for the measured submissions. [One pinned public replay](examples/tb2-audit/results/terminus2-glm5-public-replay.md) found 113 incorrect completions among 334 explicit completion runs. It includes exact coverage, uncertainty, and reproduction instructions.
 
 This release uses Harbor 0.28.0 and ATIF v1.0 through v1.8 snapshots.
 ATIF v2-only snapshots and event streams are not supported. If a trial has
