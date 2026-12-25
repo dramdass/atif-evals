@@ -27,6 +27,7 @@ This release uses Harbor 0.28.0 and ATIF v1.0 through v1.8 snapshots.
 ATIF v2-only snapshots and event streams are not supported. If a trial has
 both versions, the converter reads the v1 snapshot once. See
 [Harbor's transition guide](https://docs.harborframework.com/agents/atif#atif-v2-transition).
+The development checkout provides an explicit [v2 review-only projection](docs/v2-review.md) with the pinned official SDK. It does not enable v2 outcome evaluation.
 
 ## Audit your own runs
 

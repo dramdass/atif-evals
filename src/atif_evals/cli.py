@@ -55,6 +55,24 @@ def _convert(sub):
     p.set_defaults(run=run)
 
 
+@command("project-v2-review")
+def _project_v2_review(sub):
+    p = sub.add_parser("project-v2-review", help="explicitly project one completed v2 root for review only")
+    p.add_argument("src", type=Path)
+    p.add_argument("--trajectory-id", required=True)
+    p.add_argument("--out", type=Path, required=True, help="new .json file; never overwrite")
+
+    def run(a):
+        from .v2_review import write_projection
+        try:
+            print(write_projection(a.src, a.trajectory_id, a.out))
+        except atif.AtifError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        return 0
+    p.set_defaults(run=run)
+
+
 @command("check")
 def _check(sub):
     p = sub.add_parser("check", help="validate labels and count them per failure mode")

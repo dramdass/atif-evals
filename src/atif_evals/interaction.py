@@ -30,7 +30,7 @@ def _capture(data: dict, override: Capture | None) -> Capture:
     extra = data.get("extra") or {}
     kind = extra.get("capture_kind")
     inferred = "history_only" if kind == "human-input-history" else (
-        "message_only" if kind == "message-projection" or extra.get("partial_capture") else "full"
+        "message_only" if kind in ("message-projection", "v2-review-projection") or extra.get("partial_capture") else "full"
     )
     if override is not None and override not in ("full", "history_only", "message_only"):
         raise ValueError("invalid capture kind")

@@ -24,6 +24,16 @@ jobs:
           sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/.venv/bin/python" -m atif_evals validate examples/inference-incident/atif
       - name: Build source and wheel with independent build constraints
         run: uv build --build-constraints build-constraints.txt
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: harbor-framework/atif
+          ref: 66dfa36c57b2797b57950b589353c360404ecec0
+          path: upstream-v2-conformance
+          persist-credentials: false
+      - name: Verify opt-in ATIF v2 review against official pinned fixtures
+        run: |
+          test "$(git -C upstream-v2-conformance rev-parse HEAD)" = 66dfa36c57b2797b57950b589353c360404ecec0
+          PYTHONPATH="$PWD/upstream-v2-conformance/sdks/python/src" ATIF_V2_CONFORMANCE_ROOT="$PWD/upstream-v2-conformance/conformance/v2" .venv/bin/python -m pytest -q tests/test_v2_review.py
       - run: git diff --exit-code -- uv.lock
   prose:
     runs-on: ubuntu-latest

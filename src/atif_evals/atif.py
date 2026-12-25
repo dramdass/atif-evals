@@ -62,7 +62,7 @@ def require_complete_capture(t: Trajectory) -> None:
     # Explicitly declared projections stay partial even when their companion
     # flag is missing or inconsistent. A malformed flag cannot prove completeness.
     if partial is not False or extra.get("capture_kind") in (
-        "human-input-history", "message-projection", "classification-review-window"
+        "human-input-history", "message-projection", "classification-review-window", "v2-review-projection"
     ):
         raise AtifError("partial capture is for collaboration review, not outcome benchmarks")
 
