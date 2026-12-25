@@ -1,18 +1,38 @@
 name: ci
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv sync
-      - run: uv run pytest -q -p no:logging
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          version: "0.11.6"
+          python-version: "3.13.13"
+      - run: uv sync --locked --python 3.13.13
+      - name: Reject stale lock without rewriting it
+        run: uv run --no-sync python scripts/check-locked-sync.py
+      - run: uv run --no-sync pytest -q -p no:logging
+      - name: Offline independent inference replay
+        run: |
+          mkdir -p "$RUNNER_TEMP/atif-empty-home"
+          sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/.venv/bin/python" examples/inference-incident/replay.py --check
+          sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/.venv/bin/python" -m atif_evals validate examples/inference-incident/atif
+      - name: Build source and wheel with independent build constraints
+        run: uv build --build-constraints build-constraints.txt
+      - run: git diff --exit-code -- uv.lock
   prose:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: errata-ai/vale-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
+          persist-credentials: false
+      - uses: errata-ai/vale-action@85f9f7f2c5f449ac0ae5b66662961bae3f77ca6a # v2
+        with:
+          version: "3.15.1"
           files: '["README.md", "AGENTS.md", "docs/design.md", "harnesses/README.md", "examples/quickstart/README.md", "examples/tb2-audit/README.md", "docs/rfcs/atif-termination.md", "skills/atif-evals/SKILL.md"]'
           fail_on_error: true

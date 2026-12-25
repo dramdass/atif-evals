@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.7
+
+- Pin the tested Python and uv versions and CI action commits; install with the checked-in lock and run without implicit sync.
+- Check that stale manifests fail locked synchronization without rewriting the lock.
+- Replay the synthetic inference incident in a network namespace with an empty environment; validate fixtures and build with separate build constraints.
+
 ## 0.1.6
 
 - Bind generated benchmark rows and direct trajectory replays to a SHA-256 digest of the normalized ATIF capture. Reject changed content, duplicate trajectory IDs, and unbound legacy dataset rows; rebuild prior datasets before scoring.

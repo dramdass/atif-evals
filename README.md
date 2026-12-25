@@ -34,7 +34,7 @@ With [uv](https://docs.astral.sh/uv/), clone the repo for the example checks
 and run them over a Harbor job, where each trial records its outcome:
 
 ```bash
-git clone --branch v0.1.6 https://github.com/dramdass/atif-evals && cd atif-evals
+git clone --branch v0.1.7 https://github.com/dramdass/atif-evals && cd atif-evals
 uv run atif-evals convert jobs/<job> --from harbor-job --out atif
 uv run inspect eval examples/tb2-audit/task.py -T trajectories=atif --model mockllm/model --log-dir logs
 uv run atif-evals breakdown logs/<log>.eval --given declared-done                   # how often "done" was wrong
@@ -101,7 +101,7 @@ positive evidence is not counted as negative.
 Generated benchmark rows now include a SHA-256 digest of the normalized
 trajectory. If a trace changes, scoring stops rather than using old labels
 against new content. Re-run `atif-evals build` for datasets generated before
-v0.1.6. This detects content changes, not malicious substitution of both
+v0.1.7. This detects content changes, not malicious substitution of both
 the trace and its digest. Only run check code from a trusted directory;
 checks are Python modules, not sandboxed programs.
 
@@ -132,3 +132,13 @@ writing to the [evals](https://github.com/ai-evals-course/evals-skills) plugin.
 
 [AGENTS.md](AGENTS.md) has the commands and rules. Test fixtures are
 synthetic. Don't commit real traces.
+
+### Reproducible CI
+
+The CI baseline uses Python 3.13.13 and uv 0.11.6. Install with
+`uv sync --locked --python 3.13.13` and run the test suite with
+`uv run --no-sync pytest -q -p no:logging`. The lock negative control is
+`uv run --no-sync python scripts/check-locked-sync.py`. The synthetic
+inference replay runs with no network and an empty environment in Linux CI.
+Package builds use `uv build --build-constraints build-constraints.txt`;
+the build toolchain is separate from the project runtime lock.
