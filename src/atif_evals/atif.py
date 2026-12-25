@@ -48,9 +48,22 @@ def task_id(t: Trajectory, path: Path) -> str:
     return Path(path).stem
 
 
+def trajectory_digest(t: Trajectory) -> str:
+    """SHA-256 of the validated normalized trajectory, independent of JSON layout."""
+    content = json.dumps(t.model_dump(mode="json", exclude_none=True), sort_keys=True,
+                         separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(content).hexdigest()
+
+
 def require_complete_capture(t: Trajectory) -> None:
     """Reject a deliberately partial message projection in outcome evaluation."""
-    if (t.extra or {}).get("partial_capture") is True:
+    extra = t.extra or {}
+    partial = extra.get("partial_capture", False)
+    # Explicitly declared projections stay partial even when their companion
+    # flag is missing or inconsistent. A malformed flag cannot prove completeness.
+    if partial is not False or extra.get("capture_kind") in (
+        "human-input-history", "message-projection", "classification-review-window"
+    ):
         raise AtifError("partial capture is for collaboration review, not outcome benchmarks")
 
 

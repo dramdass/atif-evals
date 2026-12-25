@@ -72,3 +72,113 @@ def test_judge_without_a_verdict_is_asked_again(tmp_path):
     assert log.status == "success", log.error
     assert scores(log, "grep") == [1, 1, 1]
     assert "It greps for files" in log.samples[0].scores["grep"].explanation
+
+
+def test_unlabeled_runtime_rejects_partial_capture(tmp_path):
+    import pytest
+    from conftest import write_traj
+    out = built(tmp_path)
+    p = write_traj(tmp_path, "partial", trajectory_id="partial", extra={"partial_capture": True})
+    with pytest.raises(atif.AtifError, match="partial capture"):
+        runtime.make_task(out, trajectories=str(p))
+
+
+def test_unlabeled_runtime_rejects_duplicate_ids(tmp_path):
+    import pytest
+    from conftest import write_traj
+    out = built(tmp_path)
+    src = tmp_path / "unlabeled"
+    src.mkdir()
+    write_traj(src, "first", trajectory_id="same")
+    write_traj(src, "second", trajectory_id="same")
+    with pytest.raises(atif.AtifError, match="trajectory id"):
+        runtime.make_task(out, trajectories=str(src))
+
+
+def test_runtime_rejects_mode_path_traversal_before_import(tmp_path):
+    import json
+    import pytest
+    out = built(tmp_path)
+    marker = tmp_path / "executed"
+    (tmp_path / "outside.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n" + CHECK)
+    (out / "modes.json").write_text(json.dumps({"modes": [{"name": "../../outside", "description": "d"}]}))
+    with pytest.raises(ValueError, match="mode name"):
+        runtime.make_task(out, split="all")
+    assert not marker.exists()
+
+
+def test_runtime_rejects_capture_replaced_after_task_construction(tmp_path):
+    import json
+    out = built(tmp_path)
+    (out / "checks" / "grep.py").write_text(CHECK)
+    task = runtime.make_task(out, split="all")
+    file = tmp_path / "atif" / "r1.json"
+    doc = json.loads(file.read_text())
+    doc["extra"] = {"partial_capture": True}
+    file.write_text(json.dumps(doc))
+    [log] = inspect_eval(task, model="mockllm/model", log_dir=str(tmp_path / "logs"), display="none")
+    assert log.status == "error"
+    assert "partial capture" in str(log.error)
+
+
+def test_projection_kind_without_partial_flag_is_rejected(tmp_path):
+    import pytest
+    from conftest import write_traj
+    out = built(tmp_path)
+    for i, extra in enumerate([
+        {"capture_kind": "human-input-history"},
+        {"capture_kind": "message-projection", "partial_capture": False},
+        {"capture_kind": "classification-review-window"},
+        {"partial_capture": "false"},
+    ]):
+        p = write_traj(tmp_path, f"partial-{i}", trajectory_id=f"partial-{i}", extra=extra)
+        with pytest.raises(atif.AtifError, match="partial capture"):
+            runtime.make_task(out, trajectories=str(p))
+
+
+def test_runtime_rejects_v2_only_directory(tmp_path):
+    import pytest
+    out = built(tmp_path)
+    src = tmp_path / "unlabeled"
+    src.mkdir()
+    (src / "only.atif-e.jsonl").write_text("{}")
+    with pytest.raises(atif.AtifError, match="v2"):
+        runtime.make_task(out, trajectories=str(src))
+
+
+def test_replay_rejects_modified_complete_trajectory(tmp_path):
+    import json
+    out = built(tmp_path)
+    (out / "checks" / "grep.py").write_text(CHECK)
+    task = runtime.make_task(out, split="all")
+    file = tmp_path / "atif" / "r1.json"
+    doc = json.loads(file.read_text())
+    doc["steps"][0]["message"] = "different prompt, same trajectory ID"
+    file.write_text(json.dumps(doc))
+    [log] = inspect_eval(task, model="mockllm/model", log_dir=str(tmp_path / "logs"), display="none")
+    assert log.status == "error"
+    assert "trajectory content changed" in str(log.error)
+
+
+def test_legacy_generated_dataset_requires_rebuild(tmp_path):
+    import json
+    import pytest
+    out = built(tmp_path)
+    file = out / "dataset.jsonl"
+    rows = [json.loads(line) for line in file.read_text().splitlines()]
+    for row in rows:
+        row["metadata"].pop("trajectory_sha256")
+    file.write_text("\n".join(json.dumps(row) for row in rows))
+    with pytest.raises(atif.AtifError, match="rebuild the benchmark"):
+        runtime.make_task(out, split="all")
+
+
+def test_trajectory_digest_is_independent_of_json_layout(tmp_path):
+    import json
+    out = built(tmp_path)
+    rows = [json.loads(line) for line in (out / "dataset.jsonl").read_text().splitlines()]
+    path = tmp_path / "atif" / "r1.json"
+    old = atif.trajectory_digest(atif.load(path))
+    path.write_text(json.dumps(json.loads(path.read_text()), indent=4, sort_keys=True))
+    assert old == atif.trajectory_digest(atif.load(path))
+    assert rows[0]["metadata"]["trajectory_sha256"] == old

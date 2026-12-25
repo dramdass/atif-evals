@@ -35,6 +35,7 @@ def build(atif_dir: Path, labels_dir: Path, out: Path, seed: str = splits.SEED) 
         rows.append({"id": tid, "input": atif.first_user_text(t) or "",
                      "target": json.dumps(target, sort_keys=True),
                      "metadata": {"trajectory": os.path.relpath(Path(p).resolve(), out.resolve()),
+                                  "trajectory_sha256": atif.trajectory_digest(t),
                                   "task_id": tasks[tid], "split": split_of[tasks[tid]]}})
     (out / "dataset.jsonl").write_text("".join(json.dumps(r, sort_keys=True, ensure_ascii=False) + "\n" for r in rows))
     _dump(out / "splits.json", {"atif_evals_version": __version__, "seed": seed,

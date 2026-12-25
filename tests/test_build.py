@@ -48,3 +48,10 @@ def test_check_prints_counts_per_split(tmp_path, capsys):
     assert main(["check", str(adir), "--labels", str(ddir)]) == 0
     out = capsys.readouterr().out
     assert any(s in out for s in ("train", "dev", "test"))
+
+
+def test_build_rejects_unsafe_mode_names(tmp_path):
+    adir, ddir = setup_data(tmp_path, [], [mode("../../outside", [], [])])
+    out = tmp_path / "out"
+    assert main(["build", str(adir), "--labels", str(ddir), "--out", str(out)]) == 1
+    assert not (out / "dataset.jsonl").exists()

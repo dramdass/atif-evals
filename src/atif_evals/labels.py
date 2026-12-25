@@ -49,6 +49,12 @@ def _read(path: Path, key: str) -> list:
     return doc.get(key, [])
 
 
+def validate_mode_name(name: str) -> None:
+    """A mode selects an implementation file by basename, never by path."""
+    if not isinstance(name, str) or not name.strip() or name in (".", "..") or any(c in name for c in ("/", "\\", "\0")):
+        raise ValueError("invalid mode name: expected a single filename component")
+
+
 def load_labels(d: Path) -> LabelSet:
     d = Path(d)
     try:
@@ -58,6 +64,11 @@ def load_labels(d: Path) -> LabelSet:
         raise LabelError(f"{d}: {e}") from e
     ids = [a.id for a in ls.annotations]
     names = [p.name for p in ls.patterns]
+    try:
+        for name in names:
+            validate_mode_name(name)
+    except ValueError as e:
+        raise LabelError(str(e)) from e
     if len(set(ids)) != len(ids):
         raise LabelError("duplicate annotation IDs")
     if len(set(names)) != len(names):

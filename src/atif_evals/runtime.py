@@ -16,7 +16,7 @@ from inspect_ai.model import ChatMessageAssistant, ChatMessageUser, ModelOutput,
 from inspect_ai.scorer import Score, Target, mean, scorer
 from inspect_ai.solver import TaskState, solver
 
-from . import atif
+from . import atif, labels
 
 HEAD = TAIL = 2000
 
@@ -48,7 +48,14 @@ def render(t: Trajectory) -> str:
 
 
 def _trajectory(state: TaskState, base: Path) -> Trajectory:
-    return atif.load(base / state.metadata["trajectory"])
+    t = atif.load(base / state.metadata["trajectory"])
+    atif.require_complete_capture(t)
+    digest = state.metadata.get("trajectory_sha256")
+    if not digest:
+        raise atif.AtifError("trajectory digest missing; rebuild the benchmark")
+    if atif.trajectory_digest(t) != digest:
+        raise atif.AtifError("trajectory content changed; rebuild the benchmark before scoring")
+    return t
 
 
 @solver
@@ -98,6 +105,7 @@ def fill_prompt(template: str, mode: str, description: str, t) -> str:
 
 
 def mode_scorer(mode: str, description: str, base: Path):
+    labels.validate_mode_name(mode)
     check_file, prompt_file = base / "checks" / f"{mode}.py", base / "prompts" / f"{mode}.md"
     kind, impl_file = ("check", check_file) if check_file.exists() else ("judge", prompt_file)
 
@@ -138,17 +146,25 @@ def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
         if not src.is_absolute():
             # inspect eval runs the task from its own folder; PWD still names the caller's
             src = Path(os.environ.get("PWD", ".")) / src
-        files = sorted(src.glob("*.json")) if src.is_dir() else [src]
+        if src.is_dir():
+            captures = atif.load_dir(src).items()
+        else:
+            t = atif.load(src)
+            captures = [(atif.traj_id(t, src), (src, t))]
         out = []
-        for f in files:
-            t = atif.load(f)
+        for tid, (f, t) in captures:
+            atif.require_complete_capture(t)
             harbor = (t.extra or {}).get("harbor") or {}
             agent = harbor.get("agent") or (f"{t.agent.name}/{t.agent.model_name}" if t.agent.model_name else t.agent.name)
-            out.append(Sample(id=atif.traj_id(t, f), input=atif.first_user_text(t) or "", target="",
-                              metadata={"trajectory": str(f.resolve()), "task_id": atif.task_id(t, f), "split": "unlabeled",
+            out.append(Sample(id=tid, input=atif.first_user_text(t) or "", target="",
+                              metadata={"trajectory": str(f.resolve()), "trajectory_sha256": atif.trajectory_digest(t), "task_id": atif.task_id(t, f), "split": "unlabeled",
                                         "agent": agent, "reward": harbor.get("reward")}))
         return out
     rows = [json.loads(l) for l in (base / "dataset.jsonl").read_text().splitlines() if l.strip()]
+    if any(not r["metadata"].get("trajectory_sha256") for r in rows):
+        raise atif.AtifError("trajectory digest missing; rebuild the benchmark")
+    if len({r["id"] for r in rows}) != len(rows):
+        raise atif.AtifError("duplicate trajectory id in generated dataset; rebuild the benchmark")
     return [Sample(id=r["id"], input=r["input"] or "(no user message)", target=r["target"], metadata=r["metadata"])
             for r in rows if split == "all" or r["metadata"]["split"] == split]
 
@@ -156,6 +172,12 @@ def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
 def make_task(base: Path, split: str = "dev", trajectories: str | None = None) -> Task:
     base = Path(base)
     modes = json.loads((base / "modes.json").read_text())["modes"]
+    names = [m["name"] for m in modes]
+    for name in names:
+        labels.validate_mode_name(name)
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate mode name")
+    samples = _samples(base, split, trajectories)
     scorers = [mode_scorer(m["name"], m["description"], base) for m in modes
                if (base / "checks" / f"{m['name']}.py").exists() or (base / "prompts" / f"{m['name']}.md").exists()]
-    return Task(dataset=MemoryDataset(_samples(base, split, trajectories)), solver=replay(base), scorer=scorers)
+    return Task(dataset=MemoryDataset(samples), solver=replay(base), scorer=scorers)

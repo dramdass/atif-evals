@@ -34,7 +34,7 @@ With [uv](https://docs.astral.sh/uv/), clone the repo for the example checks
 and run them over a Harbor job, where each trial records its outcome:
 
 ```bash
-git clone --branch v0.1.5 https://github.com/dramdass/atif-evals && cd atif-evals
+git clone --branch v0.1.6 https://github.com/dramdass/atif-evals && cd atif-evals
 uv run atif-evals convert jobs/<job> --from harbor-job --out atif
 uv run inspect eval examples/tb2-audit/task.py -T trajectories=atif --model mockllm/model --log-dir logs
 uv run atif-evals breakdown logs/<log>.eval --given declared-done                   # how often "done" was wrong
@@ -76,7 +76,7 @@ normalization API to measure human inputs, topics and steering, and publishes
 only aggregate counts. The converter also reads Gemini CLI JSON/JSONL,
 Antigravity transcripts, and the Claude history index. History and message
 projections mark `extra.partial_capture`; outcome evaluation and Harbor
-benchmark building reject these partial captures. They can still support
+benchmark building and direct replay reject these partial captures. They can still support
 human topic review.
 
 `atif_evals.interaction.iter_windows` gives callers a common response-window
@@ -97,6 +97,13 @@ the note in the open page, with an error message. Retry before closing.
 `check` and `build` reject duplicate annotation IDs, duplicate failure-mode
 names and references to missing annotations. A checked trace with unresolved
 positive evidence is not counted as negative.
+
+Generated benchmark rows now include a SHA-256 digest of the normalized
+trajectory. If a trace changes, scoring stops rather than using old labels
+against new content. Re-run `atif-evals build` for datasets generated before
+v0.1.6. This detects content changes, not malicious substitution of both
+the trace and its digest. Only run check code from a trusted directory;
+checks are Python modules, not sandboxed programs.
 
 For a local ATIF Analytics review bundle:
 
