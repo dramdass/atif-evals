@@ -71,3 +71,15 @@ def test_openai_duplicate_identity_fails_in_memory_and_disk(tmp_path):
         list(iter_trajectories(path, "openai-chat"))
     with pytest.raises(ValueError, match="duplicate trajectory ID"):
         convert(path, "openai-chat", tmp_path / "out")
+
+
+def test_harbor_claude_session_id_cannot_escape_private_temp(tmp_path):
+    import pytest
+    from atif_evals.convert.harbor_agents import _session_id
+    source = tmp_path / "session.jsonl"
+    for sid in ("../../../outside", "/tmp/outside", "..", "bad\\name", "\x00"):
+        source.write_text(json.dumps({"session_id": sid}))
+        with pytest.raises(ValueError, match="unsafe session identity"):
+            _session_id(source)
+    source.write_text(json.dumps({"session_id": "ordinary-session-123"}))
+    assert _session_id(source) == "ordinary-session-123"

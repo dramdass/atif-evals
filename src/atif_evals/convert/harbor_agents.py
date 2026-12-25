@@ -15,6 +15,14 @@ from harbor.models.trajectories import Trajectory
 logging.getLogger("harbor").setLevel(logging.ERROR)
 
 
+def _safe_session_component(sid: str) -> str:
+    # This identifier becomes a directory under the private temp root.
+    # Reject path components instead of permitting traversal or an absolute path.
+    if not sid or sid in {".",".."} or any(c in sid for c in ("/","\\","\x00")):
+        raise ValueError("unsafe session identity")
+    return sid
+
+
 def _session_id(src: Path) -> str:
     """The session ID the log records, else the file name: never a temp-dir name."""
     for line in src.read_text().splitlines():
@@ -24,8 +32,8 @@ def _session_id(src: Path) -> str:
             continue
         sid = e.get("session_id") or e.get("sessionId")
         if sid:
-            return str(sid)
-    return src.stem
+            return _safe_session_component(str(sid))
+    return _safe_session_component(src.stem)
 
 
 def claude(src: Path) -> list[Trajectory]:
