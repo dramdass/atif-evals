@@ -26,8 +26,8 @@ EDIT_TOOLS = {"write_file", "edit_file", "replace", "Write", "Edit", "MultiEdit"
 # to the task's files. mv, cp, tee and patch count only in command position, not as flags like -mv.
 _SCRATCH = r"(?!\s*/(?:tmp|dev)/|\s*\S*/\.blackboard/)"
 _CMD = r"(?:^|[;&|(]\s*|\n\s*)"
-SHELL_EDIT = re.compile(rf"(cat\s*>{_SCRATCH}|{_CMD}tee\s+(?:-a\s+)?{_SCRATCH}\S|sed\s+-i|perl\s+-pi|{_CMD}patch\b|"
-                        rf"apply_patch|>{_SCRATCH}\s*[\w./~-]+\.\w+\b|python3?\s+-\s*<<|{_CMD}(?:mv|cp)\s)", re.M)
+SHELL_EDIT = re.compile(rf"(sed\s+-i|perl\s+-pi|{_CMD}patch\b|"
+                        rf"apply_patch|python3?\s+-\s*<<|{_CMD}(?:mv|cp)\s)", re.M)
 READ_ONLY = {"cat", "ls", "head", "tail", "less", "more", "grep", "rg", "find", "echo", "printf", "pwd", "wc", "file",
              "stat", "which", "type", "tree", "du", "df", "cd", "env", "printenv", "whoami", "date", "true", "clear", "sleep",
              "test", "[", "[[", "diff", "cmp", "md5sum", "sha256sum", "xxd", "hexdump", "od", "sort", "uniq", "cut", "jq",
@@ -54,24 +54,24 @@ class Edit:
 
 
 def _mask_quotes(text: str) -> str:
-    """Retain unquoted command syntax, masking quoted/escaped literals."""
+    """Retain unquoted command syntax, masking quoted/escaped literals with '_'."""
     out = []
     quote = None
     escaped = False
     for c in text:
         if escaped:
-            out.append(" ")
+            out.append("_")
             escaped = False
         elif c == "\\" and quote != "'":
-            out.append(" ")
+            out.append("_")
             escaped = True
         elif quote:
-            out.append(" ")
+            out.append("_")
             if c == quote:
                 quote = None
         elif c in ("'", '"'):
             quote = c
-            out.append(" ")
+            out.append("_")
         else:
             out.append(c)
     return "".join(out)
@@ -140,10 +140,72 @@ def _command_head(part: str) -> tuple[str, list[str]]:
     return words[0], words[1:]
 
 
+def _is_scratch_path(path: str) -> bool:
+    if not path or ".." in PurePosixPath(path).parts:
+        return False
+    return path.startswith(("/tmp/", "/dev/")) or "/.blackboard/" in path
+
+
 def _file_redirect(part: str) -> bool:
     masked = _mask_quotes(part)
-    # File targets, not descriptor duplication. Scratch streams are excluded.
-    return bool(re.search(r">>?(?![>&])\s*(?![>&]|/(?:tmp|dev)/|\S*/\.blackboard/)\S+", masked))
+    # File targets, not descriptor duplication. Scratch streams are excluded after unquoting.
+    for match in re.finditer(r"(?<!>)>>?(?![>&])\s*(?![>&])([^\s<>()]+)", masked):
+        raw_target = part[match.start(1):match.end(1)]
+        tokens = _words(raw_target)
+        if len(tokens) != 1 or not _is_scratch_path(tokens[0]):
+            return True
+    return False
+
+
+def _tee_edit(part: str) -> bool:
+    head, args = _command_head(part)
+    if not head:
+        return bool(re.search(rf"{_CMD}tee\s+(?:-a\s+)?{_SCRATCH}\S", _mask_quotes(part)))
+    if PurePosixPath(head).name != "tee":
+        return False
+    targets = []
+    end_opts = False
+    for arg in args:
+        if not end_opts and arg == "--":
+            end_opts = True
+            continue
+        if not end_opts and arg.startswith("-") and arg != "-":
+            continue
+        targets.append(arg)
+    return any(not _is_scratch_path(target) for target in targets)
+
+
+def _has_command_substitution(part: str) -> bool:
+    """True if unquoted or double-quoted $( or ` appears in a shell segment."""
+    quote = None
+    escaped = False
+    i = 0
+    n = len(part)
+    while i < n:
+        c = part[i]
+        if escaped:
+            escaped = False
+            i += 1
+            continue
+        if quote == "'":
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if c == "\\":
+            escaped = True
+            i += 1
+            continue
+        if c == "`":
+            return True
+        if c == "$" and i + 1 < n and part[i + 1] == "(":
+            return True
+        if quote is None and c in ("'", '"'):
+            quote = c
+        elif quote == '"' and c == '"':
+            quote = None
+        i += 1
+    return False
 
 
 def _calls(t: Trajectory):
@@ -181,7 +243,8 @@ def edits(t: Trajectory) -> Iterator[Edit]:
             continue
         args = c.arguments if isinstance(c.arguments, dict) else {}
         text = next((args[k] for k in COMMAND_KEYS if isinstance(args.get(k), str)), "")
-        if any(SHELL_EDIT.search(_mask_quotes(part).strip()) or _file_redirect(part) for part in _shell_parts(text)):
+        if any(SHELL_EDIT.search(_mask_quotes(part).strip()) or _file_redirect(part) or _tee_edit(part)
+               for part in _shell_parts(text)):
             yield Edit(step_id, "shell", n)
 
 
@@ -189,10 +252,10 @@ def read_only(command: str) -> bool:
     """True only for recognized read/inspection commands in a simple shell list."""
     parts = _shell_parts(command)
     def reads(part):
+        if _has_command_substitution(part) or _file_redirect(part):
+            return False
         head, args = _command_head(part)
         name = PurePosixPath(head).name if head else ""
-        if _file_redirect(part):
-            return False
         if name == "find" and any(x in {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf"} for x in args):
             return False
         if name == "sort" and any(x == "-o" or x.startswith("--output") for x in args):

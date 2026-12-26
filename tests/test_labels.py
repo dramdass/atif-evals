@@ -89,6 +89,13 @@ def test_schema_version_required(tmp_path):
     (ddir / "patterns.json").write_text(json.dumps({"patterns": []}))
     with pytest.raises(labels.LabelError):
         labels.load_labels(ddir)
+    (ddir / "patterns.json").write_text(json.dumps({"schema_version": True, "patterns": []}))
+    with pytest.raises(labels.LabelError):
+        labels.load_labels(ddir)
+    (ddir / "patterns.json").write_text(json.dumps({"schema_version": 1, "patterns": []}))
+    (ddir / "annotations.json").write_text(json.dumps({"schema_version": True, "annotations": []}))
+    with pytest.raises(labels.LabelError):
+        labels.load_labels(ddir)
 
 
 @pytest.mark.parametrize("notes,patterns", [

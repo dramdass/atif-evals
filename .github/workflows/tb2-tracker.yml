@@ -39,5 +39,8 @@ jobs:
           git add examples/tb2-audit/results
           git commit -m "tb2-audit: tracker update $(date +%Y-%m-%d)"
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
-          git -c "http.https://github.com/.extraheader=$auth_header" push -u origin "$branch"
+          GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+            GIT_CONFIG_VALUE_0="$auth_header" \
+            git push -u origin "$branch"
           gh pr create --title "tb2-audit: tracker update $(date +%Y-%m-%d)" --body "New or changed leaderboard submissions, measured by examples/tb2-audit/tracker.py."

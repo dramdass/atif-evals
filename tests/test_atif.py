@@ -93,3 +93,58 @@ def test_load_rejects_symlink_fifo_and_v2_gzip(tmp_path):
     symdir.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(atif.AtifError):
         atif.load_dir(symdir)
+
+
+def test_validate_cli_hardening(tmp_path, capsys):
+    import os
+
+    # Missing dir -> exit 1
+    assert main(["validate", str(tmp_path / "missing")]) == 1
+    capsys.readouterr()
+
+    # Non-directory regular file -> exit 1
+    reg = tmp_path / "file.json"
+    reg.write_text("{}")
+    assert main(["validate", str(reg)]) == 1
+    capsys.readouterr()
+
+    # Symlink dir -> exit 1
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    write_traj(real_dir, "a", trajectory_id="a")
+    sym_dir = tmp_path / "sym_dir"
+    sym_dir.symlink_to(real_dir, target_is_directory=True)
+    assert main(["validate", str(sym_dir)]) == 1
+    capsys.readouterr()
+
+    # Dual snapshot (v1 .json + v2 .atif.jsonl) succeeds
+    (real_dir / "a.atif.jsonl").write_text('{"type":"header"}\n')
+    assert main(["validate", str(real_dir)]) == 0
+
+    # V2-only dir fails
+    v2_dir = tmp_path / "v2only"
+    v2_dir.mkdir()
+    (v2_dir / "only.atif-e.jsonl.gz").write_bytes(b"")
+    assert main(["validate", str(v2_dir)]) == 1
+    assert "v2" in capsys.readouterr().err
+
+    # Duplicate trajectory_id fails
+    dup_dir = tmp_path / "dups"
+    dup_dir.mkdir()
+    write_traj(dup_dir, "one", trajectory_id="same")
+    write_traj(dup_dir, "two", trajectory_id="same")
+    assert main(["validate", str(dup_dir)]) == 1
+    err = capsys.readouterr().err
+    assert "one.json" in err and "two.json" in err
+
+    # Collects ALL errors (invalid JSON + symlink + FIFO) before exiting 1
+    multi = tmp_path / "multi"
+    multi.mkdir()
+    (multi / "bad1.json").write_text('{"schema_version": "ATIF-v1.8"}')
+    (multi / "bad2.json").write_text("{broken")
+    (multi / "sym.json").symlink_to(real_dir / "a.json")
+    os.mkfifo(multi / "pipe.json")
+    assert main(["validate", str(multi)]) == 1
+    err = capsys.readouterr().err
+    for name in ("bad1.json", "bad2.json", "sym.json", "pipe.json"):
+        assert name in err

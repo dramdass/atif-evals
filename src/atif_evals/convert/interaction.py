@@ -72,7 +72,7 @@ def antigravity(src: Path) -> list[Trajectory]:
             steps.append(step)
     if not steps:
         return []
-    sid = src.parents[2].name if len(src.parents) > 2 and src.name == "transcript.jsonl" else src.stem
+    sid = (src.parents[2].name if len(src.parents) > 2 and src.name == "transcript.jsonl" else "") or src.stem
     return [_project(steps, sid, "antigravity", "message-projection")]
 
 

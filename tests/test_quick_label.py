@@ -118,3 +118,68 @@ def test_review_rejects_nonlocal_host_and_cross_origin(srv):
         with pytest.raises(urllib.error.HTTPError) as err:
             urllib.request.urlopen(req)
         assert err.value.code == 403
+
+
+def test_suggest_resolves_relative_trajectories_and_verifies_digest(tmp_path, monkeypatch):
+    import stat
+    from inspect_ai import eval as inspect_eval
+    from atif_evals import runtime
+    from atif_evals.build import build
+    from atif_evals.cli import main
+    from test_labels import note
+    from test_runtime import CHECK
+
+    adir, ddir = setup_data(tmp_path, [note("a1", "r1")], [mode("grep", ["a1"], ["r1", "r2"])])
+    out = tmp_path / "evals" / "atif"
+    build(adir, ddir, out)
+    (out / "checks" / "grep.py").write_text(CHECK)
+    [log] = inspect_eval(runtime.make_task(out, split="all"), model="mockllm/model",
+                         log_dir=str(tmp_path / "logs"), display="none")
+    assert log.status == "success", log.error
+
+    # CLI with --eval-dir works on relative materialized trajectory paths
+    qdir = tmp_path / "qdata"
+    qdir.mkdir(mode=0o755)
+    assert main(["suggest", log.location, "--mode", "grep", "--data", str(qdir), "--eval-dir", str(out), "-n", "2"]) == 0
+    assert stat.S_IMODE(qdir.stat().st_mode) == 0o700
+    assert len(json.loads((qdir / "suggestions.json").read_text())) == 2
+
+    # Tampered trajectory fails digest verification
+    mat = out / "trajectories" / "r1.json"
+    doc = json.loads(mat.read_text())
+    doc["steps"][0]["message"] = "tampered prompt"
+    mat.write_text(json.dumps(doc))
+    with pytest.raises(atif.AtifError, match="trajectory content changed"):
+        suggest(log.location, ["grep"], tmp_path / "qdata2", n=3, eval_dir=out)
+
+
+def test_suggest_rejects_symlinks_and_traversal(tmp_path, monkeypatch):
+    adir, ddir = setup_data(tmp_path, [], [mode("grep", [], [])])
+    monkeypatch.setattr("atif_evals.quick._samples", lambda log: [_Sample("r1", adir / "r1.json", 1)])
+
+    # Symlink data_dir rejected
+    sym_dir = tmp_path / "sym_data"
+    sym_dir.symlink_to(ddir, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        suggest("log.eval", ["grep"], sym_dir, n=2)
+
+    # Symlink suggestions.json rejected
+    other = tmp_path / "other.json"
+    other.write_text("[]")
+    (ddir / "suggestions.json").symlink_to(other)
+    with pytest.raises(atif.AtifError):
+        suggest("log.eval", ["grep"], ddir, n=2)
+    (ddir / "suggestions.json").unlink()
+
+    # Symlink samples.json rejected
+    (ddir / "samples.json").symlink_to(other)
+    with pytest.raises(atif.AtifError):
+        suggest("log.eval", ["grep"], ddir, n=2)
+    (ddir / "samples.json").unlink()
+
+    # Relative path escaping eval_dir parent rejected
+    eval_dir = tmp_path / "sub" / "eval"
+    eval_dir.mkdir(parents=True)
+    monkeypatch.setattr("atif_evals.quick._samples", lambda log: [_Sample("r1", "../../atif/r1.json", 1)])
+    with pytest.raises(atif.AtifError, match="escapes"):
+        suggest("log.eval", ["grep"], ddir, n=2, eval_dir=eval_dir)

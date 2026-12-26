@@ -44,7 +44,7 @@ def _read(path: Path, key: str) -> list:
         doc = json.loads(path.read_text())
     except (OSError, json.JSONDecodeError) as e:
         raise LabelError(f"{path}: {e}") from e
-    if not isinstance(doc, dict) or doc.get("schema_version") != SCHEMA_VERSION:
+    if not isinstance(doc, dict) or type(doc.get("schema_version")) is not int or doc.get("schema_version") != SCHEMA_VERSION:
         raise LabelError(f"{path}: needs \"schema_version\": {SCHEMA_VERSION}")
     return doc.get(key, [])
 

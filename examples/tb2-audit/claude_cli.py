@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 from weakref import WeakKeyDictionary
 
@@ -37,18 +38,19 @@ class ClaudeCLI(ModelAPI):
         cmd = [os.environ.get("CLAUDE_CLI", "claude"), "-p", "--model", self.model_name, "--output-format", "json",
                "--tools", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", "", "--disable-slash-commands",
                "--no-session-persistence", "--system-prompt", SYSTEM]
+        timeout = float(os.environ.get("CLAUDE_CLI_TIMEOUT_SECONDS", "120"))
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("Claude CLI timeout must be finite and positive")
+        if config.timeout is not None:
+            cfg_timeout = float(config.timeout)
+            if not math.isfinite(cfg_timeout) or cfg_timeout <= 0:
+                raise ValueError("Claude CLI timeout must be finite and positive")
+            timeout = min(timeout, cfg_timeout)
         async with _semaphore():
             proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            timeout=float(os.environ.get("CLAUDE_CLI_TIMEOUT_SECONDS","120"))
-            if config.timeout is not None:
-                timeout=min(timeout,float(config.timeout))
-            if timeout<=0:
-                proc.kill()
-                await proc.wait()
-                raise ValueError("Claude CLI timeout must be positive")
             try:
-                out, _ = await asyncio.wait_for(proc.communicate(prompt.encode()),timeout=timeout)
+                out, _ = await asyncio.wait_for(proc.communicate(prompt.encode()), timeout=timeout)
             except (asyncio.TimeoutError, asyncio.CancelledError) as e:
                 if proc.returncode is None:
                     try:proc.kill()

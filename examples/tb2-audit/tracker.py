@@ -119,13 +119,13 @@ def submissions(revision: str, only: set[str] | None = None) -> list[tuple[str, 
         # missing first trial, check remaining metadata without fetching files.
         for job in folders(sub.path)[:2]:
             for trial in folders(job.path)[:3]:
-                if any(e.path.endswith("/agent/trajectory.json") for e in ls(f"{trial.path}/agent")):
+                if any(_is_indexed_trajectory(e.path, sub.path) for e in ls(f"{trial.path}/agent")):
                     found = True
                     break
             if found:
                 break
         if not found:
-            found = any(e.path.endswith("/agent/trajectory.json") for e in ls(sub.path, recursive=True))
+            found = any(_is_indexed_trajectory(e.path, sub.path) for e in ls(sub.path, recursive=True))
         if found:
             out.append((name, sub.tree_id))
     return out
@@ -207,6 +207,10 @@ def _indexed_trial_artifact(path: str, prefix: str) -> bool:
             (len(pieces) == 4 and tuple(pieces[2:]) in (("agent", "trajectory.json"), ("verifier", "reward.txt"))))
 
 
+def _is_indexed_trajectory(path: str, prefix: str) -> bool:
+    return _indexed_trial_artifact(path, prefix) and path.endswith("/agent/trajectory.json")
+
+
 def fetch_all(names: list[str], revision: str, dest: Path) -> dict[str, int]:
     """Fetch only indexed trial artifacts, with a byte budget and shared retry policy."""
     from huggingface_hub import HfApi
@@ -250,31 +254,43 @@ def _write(out: Path, rows: list[dict]) -> None:
     rows.sort(key=lambda r: (r["wrong_when_done"] in (None, ""), float(r["wrong_when_done"] or 0)))
     def pct(v):
         return "n/a" if v in (None, "") else f"{float(v):.0%}"
-    with tempfile.NamedTemporaryFile(mode="w", newline="", dir=out, delete=False) as f:
-        w = csv.DictWriter(f, FIELDS)
-        w.writeheader()
-        w.writerows(rows)
-        tmp_csv = f.name
-    lines = ["# Terminal-Bench 2.0: how often \"done\" is wrong", "",
-             "Generated from public leaderboard trajectories. The table reports evaluation coverage "
-             "as outcome-labeled runs / converted trajectories / discovered trials. A run passed "
-             "when the verifier reward is at least one. An interval requires at least two distinct tasks. "
-             "Completion is explicit for Terminus and inferred from clean termination for other harnesses. "
-             "These counts are not a model-accuracy comparison.", "",
-             "| Submission | Evaluation coverage | Passed among labeled | Wrong when done (95% CI) | Only looked after last edit, when wrong | Done source |",
-             "| --- | --- | --- | --- | --- | --- |"]
-    for r in rows:
-        ci = f" ({pct(r['ci_low'])}–{pct(r['ci_high'])})" if r["ci_low"] not in (None, "") else ""
-        rate = int(r["passed"]) / int(r["runs"]) if int(r["runs"]) else None
-        coverage = f"{r['runs']} / {r.get('converted') or '?'} / {r.get('trials') or '?'}"
-        lines.append(f"| {r['submission']} | {coverage} | {pct(rate)} | "
-                     f"{pct(r['wrong_when_done'])}{ci} | {pct(r['only_looked_when_wrong'])} | {r['done_source']} |")
-    lines += ["", "The CSV records pinned dataset revisions, source tree hashes and check revisions."]
-    with tempfile.NamedTemporaryFile(mode="w", dir=out, delete=False) as f:
-        f.write("\n".join(lines) + "\n")
-        tmp_md = f.name
-    os.replace(tmp_csv, out / "summary.csv")
-    os.replace(tmp_md, out / "README.md")
+    tmp_csv: str | None = None
+    tmp_md: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", newline="", dir=out, delete=False) as f:
+            tmp_csv = f.name
+            w = csv.DictWriter(f, FIELDS)
+            w.writeheader()
+            w.writerows(rows)
+        lines = ["# Terminal-Bench 2.0: how often \"done\" is wrong", "",
+                 "Generated from public leaderboard trajectories. The table reports evaluation coverage "
+                 "as outcome-labeled runs / converted trajectories / discovered trials. A run passed "
+                 "when the verifier reward is at least one. An interval requires at least two distinct tasks. "
+                 "Completion is explicit for Terminus and inferred from clean termination for other harnesses. "
+                 "These counts are not a model-accuracy comparison.", "",
+                 "| Submission | Evaluation coverage | Passed among labeled | Wrong when done (95% CI) | Only looked after last edit, when wrong | Done source |",
+                 "| --- | --- | --- | --- | --- | --- |"]
+        for r in rows:
+            ci = f" ({pct(r['ci_low'])}–{pct(r['ci_high'])})" if r["ci_low"] not in (None, "") else ""
+            rate = int(r["passed"]) / int(r["runs"]) if int(r["runs"]) else None
+            coverage = f"{r['runs']} / {r.get('converted') or '?'} / {r.get('trials') or '?'}"
+            lines.append(f"| {r['submission']} | {coverage} | {pct(rate)} | "
+                         f"{pct(r['wrong_when_done'])}{ci} | {pct(r['only_looked_when_wrong'])} | {r['done_source']} |")
+        lines += ["", "The CSV records pinned dataset revisions, source tree hashes and check revisions."]
+        with tempfile.NamedTemporaryFile(mode="w", dir=out, delete=False) as f:
+            tmp_md = f.name
+            f.write("\n".join(lines) + "\n")
+        os.replace(tmp_csv, out / "summary.csv")
+        tmp_csv = None
+        os.replace(tmp_md, out / "README.md")
+        tmp_md = None
+    finally:
+        for tmp in (tmp_csv, tmp_md):
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except FileNotFoundError:
+                    pass
 
 def update(subs: list[tuple[str, str]], revision: str, out: Path, runs_dir: Path | None = None,
            force: bool = False, batch_size: int = BATCH, authoritative: bool = False) -> list[str]:

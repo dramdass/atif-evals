@@ -157,3 +157,46 @@ def test_download_rejects_size_mismatch_and_leaves_no_file(tmp_path,monkeypatch)
     with pytest.raises(ValueError,match="size"):
         t._download_artifact("revision","submissions/terminal-bench/2.0/A__m/job/trial/result.json",dest,3,t.DownloadGate())
     assert not dest.exists()
+
+
+def test_submissions_aligns_depth_with_indexed_trial_artifact_and_write_cleans_temps(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+    import huggingface_hub
+    import pytest
+
+    t = tracker()
+    R = t.ROOT
+
+    class Api:
+        def list_repo_tree(self, repo, repo_type, path_in_repo, revision, recursive=False):
+            if path_in_repo == R:
+                return [NS(path=f"{R}/BadDepth__m", tree_id="bad"), NS(path=f"{R}/Good__m", tree_id="good")]
+            if path_in_repo == f"{R}/BadDepth__m":
+                if recursive:
+                    return [
+                        NS(path=f"{R}/BadDepth__m/trial/agent/trajectory.json"),          # depth 3 (too shallow)
+                        NS(path=f"{R}/BadDepth__m/a/b/c/agent/trajectory.json"),          # depth 5 (too deep)
+                    ]
+                return []
+            if path_in_repo == f"{R}/Good__m":
+                if recursive:
+                    return [NS(path=f"{R}/Good__m/job1/trial1/agent/trajectory.json")]    # depth 4 (valid)
+                return []
+            return []
+
+    monkeypatch.setattr(huggingface_hub, "HfApi", Api)
+    assert t.submissions("rev") == [("Good__m", "good")]
+
+    # _write() cleans up temp files if an error occurs mid-write
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(ValueError):
+        t._write(out, [{"submission": "X", "wrong_when_done": None, "unexpected_col": "boom"}])
+    assert list(out.iterdir()) == []
+
+    # Workflow uses GIT_CONFIG_* env vars instead of -c extraheader
+    wf = (EX.parent.parent / ".github" / "workflows" / "tb2-tracker.yml").read_text()
+    assert "GIT_CONFIG_COUNT=1" in wf
+    assert "GIT_CONFIG_KEY_0=" in wf
+    assert "GIT_CONFIG_VALUE_0=" in wf
+    assert "git -c " not in wf

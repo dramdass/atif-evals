@@ -10,7 +10,9 @@ POST /api/checked       {trajectory_id, mode, checked}: record that a trace was 
 """
 from __future__ import annotations
 
+import copy
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,9 +21,27 @@ from pydantic import ValidationError
 
 from .. import atif
 from ..labels import Annotation, Pattern, SCHEMA_VERSION, validate_mode_name
-from .security import local_request, review_headers, write_private_json
+from .security import loads_strict_json, local_request, open_private_dir, review_headers, write_private_json
 
 APP = Path(__file__).parent / "app.html"
+_SUGG_STR_FIELDS = ("trajectory_id", "field", "quote", "note", "mode", "status")
+_SUGG_INT_FIELDS = ("step_id", "start", "end")
+
+
+def _valid_suggestion(s) -> bool:
+    if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not s["id"]:
+        return False
+    for k in _SUGG_STR_FIELDS:
+        if k in s and not isinstance(s[k], str):
+            return False
+    for k in _SUGG_INT_FIELDS:
+        if k in s and type(s[k]) is not int:
+            return False
+    return True
+
+
+def _valid_schema_version(body: dict) -> bool:
+    return type(body.get("schema_version")) is int and body.get("schema_version") == SCHEMA_VERSION
 
 
 def _sample(tid: str, path: Path, t) -> dict:
@@ -36,24 +56,30 @@ def _sample(tid: str, path: Path, t) -> dict:
 
 def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHTTPServer:
     data_dir = Path(data_dir)
-    if data_dir.is_symlink():
-        raise ValueError("review data directory must not be a symlink")
-    data_dir.mkdir(parents=True,mode=0o700,exist_ok=True)
-    data_dir.chmod(0o700)
-    trajs = atif.load_dir(atif_dir)
+    data_fd = open_private_dir(data_dir)
+    try:
+        trajs = atif.load_dir(atif_dir)
+    except BaseException:
+        os.close(data_fd)
+        raise
     lock = threading.RLock()
     defaults = {"annotations": {"schema_version": SCHEMA_VERSION, "annotations": []},
                 "patterns": {"schema_version": SCHEMA_VERSION, "patterns": []},
                 "suggestions": [], "graph": []}
 
     def read(name):
-        f = data_dir / f"{name}.json"
         with lock:
-            return json.loads(f.read_text()) if f.exists() else defaults.get(name)
+            try:
+                raw = atif.read_regular_bytes(Path(f"{name}.json"), dir_fd=data_fd)
+            except atif.AtifError as exc:
+                if isinstance(exc.__cause__, FileNotFoundError):
+                    return copy.deepcopy(defaults.get(name))
+                raise
+            return loads_strict_json(raw)
 
     def write(name, obj):
         with lock:
-            write_private_json(data_dir / f"{name}.json",obj)
+            write_private_json(Path(f"{name}.json"), obj, dir_fd=data_fd)
 
     def sample_ids():
         ids = read("samples")
@@ -64,7 +90,7 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
             pass
 
         def send(self, code, body, ctype="application/json"):
-            b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+            b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
@@ -78,30 +104,36 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
             if not local_request(self):
                 return self.send(403, {"error": "local review only"})
             p = self.path.split("?")[0]
-            if p == "/":
-                return self.send(200, APP.read_bytes(), "text/html; charset=utf-8")
-            if p == "/api/samples":
-                return self.send(200, [_sample(i, *trajs[i]) for i in sample_ids()])
-            if p in ("/api/annotations", "/api/patterns", "/api/suggestions", "/api/graph"):
-                return self.send(200, read(p.rsplit("/", 1)[1]))
+            try:
+                if p == "/":
+                    return self.send(200, APP.read_bytes(), "text/html; charset=utf-8")
+                if p == "/api/samples":
+                    return self.send(200, [_sample(i, *trajs[i]) for i in sample_ids()])
+                if p in ("/api/annotations", "/api/patterns", "/api/suggestions", "/api/graph"):
+                    return self.send(200, read(p.rsplit("/", 1)[1]))
+            except (atif.AtifError, ValueError):
+                return self.send(500, {"error": "invalid review data file"})
             self.send(404, {"error": "not found"})
 
         def do_POST(self):
-            if not local_request(self,write=True):
+            if not local_request(self, write=True):
                 return self.send(403, {"error": "local review only"})
             p = self.path.split("?")[0]
             # Browsers can't send application/json cross-origin without a preflight we never answer.
-            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+            if self.headers.get("Content-Type", "").split(";")[0].strip().lower() != "application/json":
                 return self.send(415, {"error": "Content-Type must be application/json"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 1 <= length <= 16_000_000:
                     return self.send(413, {"error": "invalid request length"})
-                body = json.loads(self.rfile.read(length))
+                body = loads_strict_json(self.rfile.read(length))
             except (ValueError, TypeError):
                 return self.send(400, {"error": "invalid JSON"})
-            with lock:
-                return self._update(p, body)
+            try:
+                with lock:
+                    return self._update(p, body)
+            except atif.AtifError:
+                return self.send(500, {"error": "invalid review data file"})
 
         def _update(self, p, body):
             if p == "/api/samples":
@@ -110,7 +142,7 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 cur = read("samples") or []
                 write("samples", cur + [i for i in body if i in trajs and i not in cur])
             elif p == "/api/annotations":
-                if (not isinstance(body, dict) or body.get("schema_version") != SCHEMA_VERSION
+                if (not isinstance(body, dict) or not _valid_schema_version(body)
                         or not isinstance(body.get("annotations"), list)
                         or not set(body).issubset({"schema_version", "annotations"})):
                     return self.send(400, {"error": f"needs schema_version {SCHEMA_VERSION} and annotations list"})
@@ -127,9 +159,10 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 unknown = sorted({a.trajectory_id for a in parsed} - set(trajs))
                 if unknown:
                     return self.send(400, {"error": f"notes for trajectories not in this directory: {unknown[:5]}"})
-                write("annotations", body)
+                write("annotations", {"schema_version": SCHEMA_VERSION,
+                                      "annotations": [a.model_dump(exclude_none=True) for a in parsed]})
             elif p == "/api/patterns":
-                if (not isinstance(body, dict) or body.get("schema_version") != SCHEMA_VERSION
+                if (not isinstance(body, dict) or not _valid_schema_version(body)
                         or not isinstance(body.get("patterns"), list)
                         or not set(body).issubset({"schema_version", "patterns"})):
                     return self.send(400, {"error": f"needs schema_version {SCHEMA_VERSION} and patterns list"})
@@ -142,7 +175,8 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 names = [m.name for m in parsed]
                 if len(set(names)) != len(names):
                     return self.send(400, {"error": "duplicate failure mode names"})
-                write("patterns", body)
+                write("patterns", {"schema_version": SCHEMA_VERSION,
+                                   "patterns": [m.model_dump(exclude_none=True) for m in parsed]})
             elif p == "/api/delete-note":
                 if not isinstance(body, dict) or not isinstance(body.get("id"), str):
                     return self.send(400, {"error": "unknown annotation"})
@@ -151,22 +185,24 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 note = next((a for a in ann["annotations"] if a["id"] == aid), None)
                 if note is None:
                     return self.send(400, {"error": "unknown annotation"})
+                remaining = [a for a in ann["annotations"] if a["id"] != aid]
+                tid_of = {a["id"]: a["trajectory_id"] for a in remaining}
                 # Remove the positive anchor and checked flag together, so a
                 # deleted note never silently turns into a negative label.
                 for pat in pats["patterns"]:
                     if aid in pat.get("annotation_ids", []):
                         pat["annotation_ids"] = [i for i in pat["annotation_ids"] if i != aid]
-                        pat["checked"] = [tid for tid in pat.get("checked", [])
-                                          if tid != note["trajectory_id"]]
-                ann["annotations"] = [a for a in ann["annotations"] if a["id"] != aid]
+                        if not any(tid_of.get(i) == note["trajectory_id"] for i in pat["annotation_ids"]):
+                            pat["checked"] = [tid for tid in pat.get("checked", [])
+                                              if tid != note["trajectory_id"]]
+                ann["annotations"] = remaining
                 # If interrupted after the first write, the old note is
                 # unassigned rather than an invalid reference or false negative.
                 write("patterns", pats)
                 write("annotations", ann)
             elif p == "/api/suggestions":
-                if (not isinstance(body, list)
-                        or not all(isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"] for s in body)):
-                    return self.send(400, {"error": "suggestions must be a list of objects with string ids"})
+                if not isinstance(body, list) or not all(_valid_suggestion(s) for s in body):
+                    return self.send(400, {"error": "suggestions must be a list of valid suggestion objects"})
                 cur = {s["id"]: s for s in read("suggestions")}
                 for s in body:
                     cur[s["id"]] = {**cur.get(s["id"], {}), **s}
@@ -179,6 +215,9 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                     return self.send(400, {"error": f"unknown trajectory {tid!r}"})
                 if not isinstance(mode, str):
                     return self.send(400, {"error": f"unknown mode {mode!r}"})
+                sugg_id = body.get("suggestion_id")
+                if sugg_id is not None and not isinstance(sugg_id, str):
+                    return self.send(400, {"error": "invalid suggestion_id"})
                 try:
                     validate_mode_name(mode)
                 except ValueError as exc:
@@ -222,16 +261,12 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 pat["checked"] = sorted(checked - {tid} if clear else checked | {tid})
                 write("annotations", ann)
                 write("patterns", pats)
-                sugg_id = body.get("suggestion_id")
-                if sugg_id is not None:
-                    if not isinstance(sugg_id, str):
-                        return self.send(400, {"error": "invalid suggestion_id"})
-                    if sugg_id:
-                        sug = read("suggestions")
-                        for x in sug:
-                            if x["id"] == sugg_id:
-                                x["status"] = "pending" if clear else "labeled"
-                        write("suggestions", sug)
+                if sugg_id:
+                    sug = read("suggestions")
+                    for x in sug:
+                        if x["id"] == sugg_id:
+                            x["status"] = "pending" if clear else "labeled"
+                    write("suggestions", sug)
             elif p == "/api/checked":
                 if (not isinstance(body, dict) or not isinstance(body.get("mode"), str)
                         or not isinstance(body.get("trajectory_id"), str)
@@ -256,4 +291,29 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 return self.send(404, {"error": "not found"})
             self.send(200, {"ok": True})
 
-    return ThreadingHTTPServer(("127.0.0.1", port), H)
+    class ReviewServer(ThreadingHTTPServer):
+        def __init__(self, server_address, RequestHandlerClass, dir_fd: int):
+            self._data_fd: int | None = dir_fd
+            super().__init__(server_address, RequestHandlerClass)
+
+        def server_close(self):
+            try:
+                super().server_close()
+            finally:
+                if self._data_fd is not None:
+                    fd, self._data_fd = self._data_fd, None
+                    os.close(fd)
+
+        def __del__(self):
+            if getattr(self, "_data_fd", None) is not None:
+                fd, self._data_fd = self._data_fd, None
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    try:
+        return ReviewServer(("127.0.0.1", port), H, data_fd)
+    except BaseException:
+        os.close(data_fd)
+        raise

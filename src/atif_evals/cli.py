@@ -23,13 +23,50 @@ def _validate(sub):
     p.add_argument("dir", type=Path)
 
     def run(a):
+        import os
+
+        if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK") and hasattr(os, "O_DIRECTORY")):
+            print("secure local directory input requires POSIX directory opens", file=sys.stderr)
+            return 1
+        try:
+            dir_fd = os.open(a.dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_DIRECTORY)
+        except OSError as exc:
+            print(f"{a.dir}: {exc}", file=sys.stderr)
+            return 1
         bad = 0
-        for f in sorted(a.dir.glob("*.json")):
-            try:
-                atif.load(f)
-            except atif.AtifError as e:
-                print(e, file=sys.stderr)
-                bad += 1
+        seen: dict[str, Path] = {}
+        try:
+            with os.scandir(dir_fd) as entries:
+                names = sorted(entry.name for entry in entries)
+            name_set = set(names)
+            for suffix, msg in (
+                (".atif.jsonl", "ATIF v2 snapshot without a v1 counterpart is not supported"),
+                (".atif.jsonl.gz", "ATIF v2 snapshot without a v1 counterpart is not supported"),
+                (".atif-e.jsonl", "ATIF v2 event stream without a v1 snapshot is not supported"),
+                (".atif-e.jsonl.gz", "ATIF v2 event stream without a v1 snapshot is not supported"),
+            ):
+                for name in names:
+                    if name.endswith(suffix) and (name.removesuffix(suffix) + ".json") not in name_set:
+                        print(f"{a.dir / name}: {msg}", file=sys.stderr)
+                        bad += 1
+            for name in names:
+                if not name.endswith(".json"):
+                    continue
+                f = a.dir / name
+                try:
+                    t = atif.load(Path(name), dir_fd=dir_fd)
+                except atif.AtifError as e:
+                    print(f"{f}: {e}", file=sys.stderr)
+                    bad += 1
+                    continue
+                tid = atif.traj_id(t, f)
+                if tid in seen:
+                    print(f"trajectory id {tid!r} appears in both {seen[tid]} and {f}", file=sys.stderr)
+                    bad += 1
+                else:
+                    seen[tid] = f
+        finally:
+            os.close(dir_fd)
         return 1 if bad else 0
     p.set_defaults(run=run)
 
@@ -237,11 +274,16 @@ def _suggest(sub):
     p.add_argument("log", type=Path, help="Inspect eval log")
     p.add_argument("--mode", action="append", required=True, help="repeat for several modes")
     p.add_argument("--data", type=Path, default=Path("error_discovery_data"))
+    p.add_argument("--eval-dir", type=Path, default=None, help="benchmark directory for resolving relative trajectory paths")
     p.add_argument("-n", type=int, default=20, help="runs per mode, half flagged and half not")
 
     def run(a):
         from .quick import suggest
-        out = suggest(a.log, a.mode, a.data, a.n)
+        try:
+            out = suggest(a.log, a.mode, a.data, a.n, eval_dir=a.eval_dir)
+        except (atif.AtifError, ValueError) as e:
+            print(e, file=sys.stderr)
+            return 1
         print(f"{len(out)} runs to label; open the review app's Quick label tab")
         return 0
     p.set_defaults(run=run)

@@ -198,3 +198,118 @@ def test_malformed_write_payloads_return_400(srv):
         with pytest.raises(urllib.error.HTTPError) as e:
             post(base + path, payload)
         assert e.value.code == 400, (path, payload)
+
+
+def test_wave2_review_server_hardening(srv, tmp_path):
+    import urllib.error
+    from atif_evals.review.security import write_private_json
+
+    base, ddir = srv
+
+    # 1. /api/label validates suggestion_id BEFORE mutating annotations or patterns
+    before_ann = (ddir / "annotations.json").read_text()
+    before_pat = (ddir / "patterns.json").read_text()
+    with pytest.raises(urllib.error.HTTPError) as e:
+        post(base + "/api/label", {
+            "trajectory_id": "r2", "mode": "grep", "failed": True,
+            "step_id": 4, "field": "message", "quote": "Done: raised max batch size.",
+            "suggestion_id": 123,
+        })
+    assert e.value.code == 400
+    assert (ddir / "annotations.json").read_text() == before_ann
+    assert (ddir / "patterns.json").read_text() == before_pat
+
+    # 2. /api/delete-note keeps trajectory in pat["checked"] if another note for same traj remains in pat
+    doc = get(base + "/api/annotations")
+    doc["annotations"].append(note("a2", "r1"))
+    post(base + "/api/annotations", doc)
+    pats = get(base + "/api/patterns")
+    pats["patterns"][0]["annotation_ids"] = ["a1", "a2"]
+    pats["patterns"][0]["checked"] = ["r1"]
+    post(base + "/api/patterns", pats)
+    post(base + "/api/delete-note", {"id": "a1"})
+    pat_after_first = get(base + "/api/patterns")["patterns"][0]
+    assert pat_after_first["annotation_ids"] == ["a2"]
+    assert pat_after_first["checked"] == ["r1"]
+    post(base + "/api/delete-note", {"id": "a2"})
+    pat_after_second = get(base + "/api/patterns")["patterns"][0]
+    assert pat_after_second["annotation_ids"] == []
+    assert pat_after_second["checked"] == []
+
+    # 3. Nonfinite JSON constants rejected in POST and in write_private_json
+    for raw in (b'[{"id": "s1", "score": NaN}]', b'[{"id": "s1", "score": Infinity}]', b'[{"id": "s1", "score": -Infinity}]'):
+        req = urllib.request.Request(
+            base + "/api/suggestions", data=raw, method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req)
+        assert e.value.code == 400
+    with pytest.raises(ValueError):
+        write_private_json(tmp_path / "nan.json", {"x": float("nan")})
+    assert not (tmp_path / "nan.json").exists()
+
+    # 4. /api/suggestions validates string and int (non-bool) field types
+    bad_suggs = [
+        [{"id": "s1", "trajectory_id": 123}],
+        [{"id": "s1", "field": None}],
+        [{"id": "s1", "quote": 42}],
+        [{"id": "s1", "note": ["x"]}],
+        [{"id": "s1", "mode": True}],
+        [{"id": "s1", "status": 0}],
+        [{"id": "s1", "step_id": True}],
+        [{"id": "s1", "start": False}],
+        [{"id": "s1", "end": 1.5}],
+    ]
+    for payload in bad_suggs:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            post(base + "/api/suggestions", payload)
+        assert e.value.code == 400, payload
+
+    # 5. Bool schema_version rejected and normalized model_dump persisted
+    for path, key in (("/api/annotations", "annotations"), ("/api/patterns", "patterns")):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            post(base + path, {"schema_version": True, key: []})
+        assert e.value.code == 400
+
+    post(base + "/api/annotations", {
+        "schema_version": 1,
+        "annotations": [{**note("n1", "r1"), "by": None, "extra_ignored": "drop-me"}],
+    })
+    saved_ann = json.loads((ddir / "annotations.json").read_text())["annotations"][0]
+    assert "by" not in saved_ann and "extra_ignored" not in saved_ann
+
+    post(base + "/api/patterns", {
+        "schema_version": 1,
+        "patterns": [{"name": "grep", "extra_ignored": "drop-me"}],
+    })
+    saved_pat = json.loads((ddir / "patterns.json").read_text())["patterns"][0]
+    assert saved_pat == {"name": "grep", "description": "", "annotation_ids": [], "checked": []}
+
+    # 6. Case-insensitive Content-Type accepted
+    req = urllib.request.Request(
+        base + "/api/samples", data=json.dumps(["r1"]).encode(), method="POST",
+        headers={"Content-Type": "APPLICATION/JSON; charset=utf-8"},
+    )
+    with urllib.request.urlopen(req) as resp:
+        assert resp.status == 200
+
+    # 7. app.html escapes step_id, guards null quote, and checks r.ok before mutating
+    html = urllib.request.urlopen(base + "/").read().decode("utf-8")
+    assert "CSS.escape(String(a.step_id" in html
+    assert "String(a.quote ?? '').slice(0,140)" in html
+    assert "if(!res.ok)throw" in html and "if(!ra.ok)throw" in html and "if(!rs.ok)" in html
+
+    # 8. Symlink data_dir and symlink file inside data_dir rejected
+    sym_data = tmp_path / "sym_data"
+    sym_data.symlink_to(ddir, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        make_server(ddir.parent / "atif", sym_data, 0)
+
+    target = tmp_path / "secret.json"
+    target.write_text('[{"id":"leak"}]')
+    (ddir / "suggestions.json").unlink(missing_ok=True)
+    (ddir / "suggestions.json").symlink_to(target)
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(base + "/api/suggestions")
+    assert e.value.code == 500

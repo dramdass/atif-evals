@@ -37,6 +37,16 @@ def test_antigravity_explicit_user_and_model_only(tmp_path):
     assert t.extra["partial_capture"] is True
 
 
+def test_antigravity_empty_parent_name_falls_back_to_stem(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    rel = Path("a/b/transcript.jsonl")
+    rel.parent.mkdir(parents=True)
+    rel.write_text(json.dumps({"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hi"}) + "\n")
+    assert rel.parents[2].name == ""
+    [t] = list(iter_trajectories(rel, "antigravity-transcript"))
+    assert t.trajectory_id == "transcript"
+
+
 def test_gemini_legacy_and_jsonl(tmp_path):
     messages = [{"id":"1","type":"user","content":"run a benchmark"},
                 {"id":"2","type":"gemini","content":"working","model":"gemini-test"}]

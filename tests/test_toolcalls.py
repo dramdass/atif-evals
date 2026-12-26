@@ -138,3 +138,63 @@ def test_read_only_rejects_execution_and_file_mutation_inside_inspection():
     assert toolcalls.runs_code("env TEST=1 /usr/bin/python3 -m pytest")
     assert not toolcalls.runs_code("cat > test.py <<'PY'\npython3 fake.py\nPY")
     assert toolcalls.runs_code("cat > test.py <<'PY'\nprint(1)\nPY\npython3 test.py")
+
+
+def test_quoted_redirects_and_tee_detected_while_scratch_exempt():
+    def has_edit(cmd):
+        tr = t(("Bash", {"command": cmd}, ""))
+        return bool(list(toolcalls.edits(tr)))
+
+    for cmd in [
+        'echo hi > "foo.txt"',
+        "printf x > 'out.py'",
+        'echo hi > "my file.txt"',
+        'echo hi >> "out.log"',
+        'echo hi >"foo.txt"',
+        'cat > "b.py" <<\'EOF\'\nx\nEOF',
+        'echo hi | tee "out.txt"',
+        "echo hi | tee -a 'out.txt'",
+        'echo hi | tee /dev/stderr "out.txt"',
+        'echo hi > "/tmp/../app/out.txt"',
+    ]:
+        assert has_edit(cmd), cmd
+        assert not toolcalls.read_only(cmd), cmd
+
+    for scratch_cmd in [
+        'echo hi > "/tmp/out.txt"',
+        "printf x > '/dev/null'",
+        'ls 2>"/dev/null"',
+        'echo note >> "/app/.blackboard/0193.md"',
+        'echo hi > "/tmp/a b.txt"',
+    ]:
+        assert not has_edit(scratch_cmd), scratch_cmd
+        assert toolcalls.read_only(scratch_cmd), scratch_cmd
+
+    for scratch_tee in [
+        'echo ok | tee "/dev/stderr"',
+        "echo ok | tee -a '/tmp/log.txt'",
+        'echo ok | tee "/app/.blackboard/0193.md"',
+    ]:
+        assert not has_edit(scratch_tee), scratch_tee
+
+
+def test_read_only_rejects_command_substitution():
+    for cmd in [
+        "echo $(pytest -q)",
+        'echo "$(pytest -q)"',
+        "echo `pytest -q`",
+        'echo "`pytest -q`"',
+        "ls $(pwd)",
+        'echo "\\\\$(pytest -q)"',
+        'cat a.txt && echo "$(rm -rf /)"',
+    ]:
+        assert not toolcalls.read_only(cmd), cmd
+
+    for safe in [
+        "echo '$(pytest -q)'",
+        "echo '`pytest -q`'",
+        'echo "\\$(literal)"',
+        'echo "\\`literal\\`"',
+        "awk '{print $1}' a.txt",
+    ]:
+        assert toolcalls.read_only(safe), safe

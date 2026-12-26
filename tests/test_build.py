@@ -55,3 +55,62 @@ def test_build_rejects_unsafe_mode_names(tmp_path):
     out = tmp_path / "out"
     assert main(["build", str(adir), "--labels", str(ddir), "--out", str(out)]) == 1
     assert not (out / "dataset.jsonl").exists()
+
+
+def test_build_default_nested_out_materializes_and_runs_e2e(tmp_path, monkeypatch):
+    import stat
+    from inspect_ai import eval as inspect_eval
+    from atif_evals import atif, runtime
+    from test_runtime import CHECK
+
+    adir, ddir = setup_data(tmp_path, [note("a1", "r1")], [mode("grep", ["a1"], ["r1", "r2"])])
+    # Default CLI --out is evals/atif (not a sibling of atif/)
+    monkeypatch.chdir(tmp_path)
+    assert main(["build", "atif", "--labels", "error_discovery_data"]) == 0
+    out = tmp_path / "evals" / "atif"
+    traj_dir = out / "trajectories"
+    assert traj_dir.is_dir()
+    assert stat.S_IMODE(traj_dir.stat().st_mode) == 0o700
+    rows = [json.loads(l) for l in (out / "dataset.jsonl").read_text().splitlines()]
+    assert [r["metadata"]["trajectory"] for r in rows] == [
+        "trajectories/r1.json", "trajectories/r2.json", "trajectories/r3.json",
+    ]
+    for r in rows:
+        p = out / r["metadata"]["trajectory"]
+        assert stat.S_IMODE(p.stat().st_mode) == 0o600
+        assert atif.trajectory_digest(atif.load(p)) == r["metadata"]["trajectory_sha256"]
+
+    # End-to-end through runtime._samples and runtime.make_task + inspect_eval
+    samples = runtime._samples(out, "all", None)
+    assert [s.id for s in samples] == ["r1", "r2", "r3"]
+    (out / "checks" / "grep.py").write_text(CHECK)
+    task = runtime.make_task(out, split="all")
+    [log] = inspect_eval(task, model="mockllm/model", log_dir=str(tmp_path / "logs"), display="none")
+    assert log.status == "success", log.error
+    assert [s.scores["grep"].value for s in log.samples] == [1, 1, 1]
+
+    # Sibling output keeps relative paths without creating trajectories/
+    sibling = tmp_path / "sibling"
+    build(adir, ddir, sibling)
+    assert not (sibling / "trajectories").exists()
+    sib_rows = [json.loads(l) for l in (sibling / "dataset.jsonl").read_text().splitlines()]
+    assert sib_rows[0]["metadata"]["trajectory"] == "../atif/r1.json"
+
+
+def test_build_nested_out_rejects_symlink_trajectories(tmp_path):
+    adir, ddir = setup_data(tmp_path, [note("a1", "r1")], [mode("grep", ["a1"], ["r1", "r2"])])
+    out = tmp_path / "evals" / "atif"
+    out.mkdir(parents=True)
+    target = tmp_path / "escape"
+    target.mkdir()
+    (out / "trajectories").symlink_to(target, target_is_directory=True)
+    assert main(["build", str(adir), "--labels", str(ddir), "--out", str(out)]) == 1
+    assert not (out / "dataset.jsonl").exists()
+    assert list(target.iterdir()) == []
+
+    # Symlink file inside trajectories/ is also rejected
+    (out / "trajectories").unlink()
+    (out / "trajectories").mkdir(mode=0o700)
+    (out / "trajectories" / "r1.json").symlink_to(adir / "r1.json")
+    assert main(["build", str(adir), "--labels", str(ddir), "--out", str(out)]) == 1
+    assert not (out / "dataset.jsonl").exists()

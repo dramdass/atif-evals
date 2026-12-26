@@ -14,12 +14,16 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 from harbor.models.trajectories import Trajectory
 from pydantic import ValidationError
 
+from .. import atif
+
 
 def _result(trial: Path) -> dict:
     f = trial / "result.json"
-    if not f.exists():
-        raise ValueError("missing result.json")
-    data = json.loads(f.read_text())
+    try:
+        raw = atif.read_regular_bytes(f)
+    except atif.AtifError as exc:
+        raise ValueError(str(exc)) from exc
+    data = json.loads(raw.decode("utf-8"))
     if not isinstance(data, dict):
         raise ValueError("result.json must contain an object")
     return data
@@ -27,6 +31,8 @@ def _result(trial: Path) -> dict:
 
 def _reward(trial: Path, result: dict) -> float | None:
     def finite(value):
+        if isinstance(value, bool):
+            return None
         try:
             n = float(value)
             return n if math.isfinite(n) else None
@@ -40,8 +46,8 @@ def _reward(trial: Path, result: dict) -> float | None:
             return value
     txt = trial / "verifier" / "reward.txt"
     try:
-        return finite(txt.read_text().strip()) if txt.exists() else None
-    except OSError:
+        return finite(atif.read_regular_bytes(txt).decode("utf-8").strip())
+    except (atif.AtifError, OSError, UnicodeDecodeError):
         return None
 
 
@@ -58,22 +64,27 @@ def _agent(result: dict, t: Trajectory) -> str:
 
 def _trials(src: Path):
     """Trial directories under src: src itself, a job, or a tree of jobs."""
+    src = Path(src)
+    src_resolved = src.resolve()
     found = set()
     for name in ("trajectory.json", "trajectory.atif.jsonl", "trajectory.atif-e.jsonl",
                  "trajectory.atif.jsonl.gz", "trajectory.atif-e.jsonl.gz"):
         for artifact in src.rglob(name):
             if artifact.parent.name == "agent":
-                found.add(artifact.parent.parent)
+                trial = artifact.parent.parent
+                if trial.is_relative_to(src) and trial.resolve().is_relative_to(src_resolved):
+                    found.add(trial)
     for result in src.rglob("result.json"):
         trial = result.parent
-        if (trial / "agent").is_dir() or (trial / "verifier").is_dir():
+        if (trial.is_relative_to(src) and trial.resolve().is_relative_to(src_resolved)
+                and ((trial / "agent").is_dir() or (trial / "verifier").is_dir())):
             found.add(trial)
     yield from sorted(found)
 
 
 def _load(path: Path) -> tuple[Trajectory, list[str]]:
     """Validate against Harbor's ATIF model, dropping fields the schema forbids; returns what was dropped."""
-    data = json.loads(path.read_text())
+    data = json.loads(atif.read_regular_bytes(path).decode("utf-8"))
     dropped: list[str] = []
     for _ in range(50):
         try:
@@ -82,12 +93,27 @@ def _load(path: Path) -> tuple[Trajectory, list[str]]:
             extras = [err["loc"] for err in e.errors() if err["type"] == "extra_forbidden"]
             if not extras:
                 raise
+            changed = False
             for loc in extras:
+                if not loc:
+                    continue
                 node = data
-                for k in loc[:-1]:
-                    node = node[k]
-                node.pop(loc[-1], None)
-                dropped.append(".".join(str(k) for k in loc))
+                try:
+                    for k in loc[:-1]:
+                        if isinstance(node, dict):
+                            node = node[k]
+                        elif isinstance(node, list) and type(k) is int:
+                            node = node[k]
+                        else:
+                            raise TypeError("unexpected node type")
+                    if isinstance(node, dict) and loc[-1] in node:
+                        node.pop(loc[-1], None)
+                        dropped.append(".".join(str(k) for k in loc))
+                        changed = True
+                except (KeyError, IndexError, TypeError):
+                    continue
+            if not changed:
+                raise
     raise ValueError(f"{path}: too many fields outside the ATIF schema")
 
 
@@ -107,7 +133,7 @@ def convert(src: Path) -> list[Trajectory]:
             continue
         try:
             t, dropped = _load(traj)
-        except (OSError, ValueError, ValidationError, json.JSONDecodeError):
+        except (atif.AtifError, OSError, ValueError, ValidationError, json.JSONDecodeError):
             print(f"skipping {trial.name}: not valid ATIF", file=sys.stderr)
             continue
         result_error = False

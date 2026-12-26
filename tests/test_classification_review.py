@@ -101,3 +101,64 @@ def test_classification_bundle_rejects_symlinks_and_fifo(tmp_path):
     os.mkfifo(p)
     with pytest.raises(ValueError):
         ReviewBundle(b_dir)
+
+
+def test_classification_wave2_focus_content_type_and_nonfinite(tmp_path, monkeypatch):
+    import threading, urllib.request, urllib.error
+    from types import SimpleNamespace
+    from atif_evals import atif
+    from atif_evals.classification import make_review_server
+
+    # Bool focus_step_id rejected
+    b1 = tmp_path / "b_bool"
+    b1.mkdir()
+    make_bundle(b1)
+    m = json.loads((b1 / "manifest.json").read_text())
+    m["samples"][0]["focus_step_id"] = True
+    (b1 / "manifest.json").write_text(json.dumps(m))
+    with pytest.raises(ValueError, match="focus"):
+        ReviewBundle(b1)
+
+    # Focus user step with null message rejected even if a loader returns message=None
+    b2 = tmp_path / "b_null"
+    b2.mkdir()
+    make_bundle(b2)
+    orig_load = atif.load
+    def fake_load(path, *, dir_fd=None):
+        t = orig_load(path, dir_fd=dir_fd)
+        if t.trajectory_id == "sample-0":
+            return SimpleNamespace(
+                trajectory_id="sample-0", session_id=None,
+                steps=[SimpleNamespace(step_id=1, source="user", message=None)],
+            )
+        return t
+    monkeypatch.setattr(atif, "load", fake_load)
+    with pytest.raises(ValueError, match="focus"):
+        ReviewBundle(b2)
+    monkeypatch.undo()
+
+    # Case-insensitive Content-Type accepted and nonfinite JSON rejected with 400
+    b3 = tmp_path / "b_http"
+    b3.mkdir()
+    server = make_review_server(make_bundle(b3), 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/api/label"
+        req = urllib.request.Request(
+            url, data=json.dumps({"id": "sample-0", "label": "agents"}).encode(), method="POST",
+            headers={"Content-Type": " Application/JSON ; charset=utf-8"},
+        )
+        with urllib.request.urlopen(req) as resp:
+            assert resp.status == 200
+        bad_req = urllib.request.Request(
+            url, data=b'{"id":"sample-0","label":NaN}', method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(bad_req)
+        assert e.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

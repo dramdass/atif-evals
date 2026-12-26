@@ -45,3 +45,45 @@ def test_claude_hook_handles_spaces_in_paths(tmp_path):
                        capture_output=True, env=env, timeout=120)
     assert r.returncode == 0, r.stderr
     assert len(list((proj / "atif").glob("*.json"))) == 1
+
+
+def test_claude_hook_rejects_symlinks_and_disables_globbing(tmp_path):
+    # 1. Symlink $cwd/atif is ignored (nothing written to target)
+    target_dir = tmp_path / "target_dir"
+    target_dir.mkdir()
+    proj1 = tmp_path / "proj1"
+    proj1.mkdir()
+    (proj1 / "atif").symlink_to(target_dir, target_is_directory=True)
+    r = run_hook(proj1)
+    assert r.returncode == 0
+    assert list(target_dir.iterdir()) == []
+
+    # 2. Symlink $cwd/atif/.capture.log is ignored (nothing written to target or atif/)
+    target_log = tmp_path / "victim.log"
+    target_log.write_text("clean")
+    proj2 = tmp_path / "proj2"
+    (proj2 / "atif").mkdir(parents=True)
+    (proj2 / "atif" / ".capture.log").symlink_to(target_log)
+    r = run_hook(proj2)
+    assert r.returncode == 0
+    assert target_log.read_text() == "clean"
+    assert list((proj2 / "atif").glob("*.json")) == []
+
+    # 3. Glob characters in ATIF_EVALS_CMD are NOT expanded (set -f + array)
+    proj3 = tmp_path / "proj3"
+    (proj3 / "atif").mkdir(parents=True)
+    (proj3 / "globmatch.txt").write_text("nope")
+    args_file = tmp_path / "args.json"
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        f"#!{sys.executable}\nimport json, sys\n"
+        f"open({str(args_file)!r}, 'w').write(json.dumps(sys.argv[1:]))\n"
+    )
+    probe.chmod(0o700)
+    payload = {"session_id": "s", "hook_event_name": "SessionEnd", "reason": "exit",
+               "transcript_path": str(FIX / "claude" / "session.jsonl"), "cwd": str(proj3)}
+    env = {**os.environ, "ATIF_EVALS_CMD": f"{probe} *.txt"}
+    r = subprocess.run(["bash", str(HOOK)], input=json.dumps(payload), text=True,
+                       capture_output=True, env=env, cwd=proj3, timeout=30)
+    assert r.returncode == 0
+    assert json.loads(args_file.read_text())[0] == "*.txt"

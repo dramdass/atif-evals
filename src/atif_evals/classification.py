@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import atif, splits
-from .review.security import local_request, review_headers
+from .review.security import loads_strict_json, local_request, review_headers
 
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 COHORTS = {"representative", "diagnostic"}
@@ -30,8 +30,8 @@ class ReviewBundle:
     def __init__(self, root: Path, seed: str = splits.SEED):
         self.root = Path(root).resolve()
         try:
-            manifest = json.loads(atif.read_regular_bytes(self.root / "manifest.json").decode("utf-8"))
-        except (atif.AtifError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            manifest = loads_strict_json(atif.read_regular_bytes(self.root / "manifest.json"))
+        except (atif.AtifError, UnicodeDecodeError, ValueError) as exc:
             raise ValueError("invalid classification manifest") from exc
         if not isinstance(manifest, dict) or set(manifest) != {"schema", "classifier", "classes", "samples"} or manifest["schema"] != "atif-classification/v1":
             raise ValueError("invalid classification manifest")
@@ -65,7 +65,10 @@ class ReviewBundle:
                     t = atif.load(fname, dir_fd=atif_fd)
                 except atif.AtifError as exc:
                     raise ValueError("review trajectory must be a regular local file in the bundle") from exc
-                if atif.traj_id(t, fname) != sid or not any(s.step_id == item["focus_step_id"] and s.source == "user" for s in t.steps):
+                if (atif.traj_id(t, fname) != sid
+                        or type(item["focus_step_id"]) is not int
+                        or not any(s.step_id == item["focus_step_id"] and s.source == "user" and s.message is not None
+                                   for s in t.steps)):
                     raise ValueError("focus must reference a user step in this trajectory")
                 self.samples[sid] = item
                 self.traces[sid] = t
@@ -92,7 +95,7 @@ class ReviewBundle:
                     raw_labels = handle.read(atif.MAX_BYTES + 1)
                 if len(raw_labels) > atif.MAX_BYTES:
                     raise ValueError("classification label file exceeds size limit")
-                doc = json.loads(raw_labels.decode("utf-8"))
+                doc = loads_strict_json(raw_labels)
             except ValueError:
                 raise
             except (OSError, UnicodeDecodeError) as exc:
@@ -127,7 +130,7 @@ class ReviewBundle:
             fd, tmp = tempfile.mkstemp(dir=self.root)
             try:
                 with os.fdopen(fd, "w") as f:
-                    json.dump({"schema": "atif-classification-labels/v1", "labels": updated}, f, indent=2)
+                    json.dump({"schema": "atif-classification-labels/v1", "labels": updated}, f, indent=2, allow_nan=False)
                     f.write("\n")
                 os.replace(tmp, self.labels_path)
                 self.labels = updated
@@ -191,7 +194,7 @@ def make_review_server(bundle: ReviewBundle, port: int=8766):
         def log_message(self,*args):
             pass
         def send(self,status,body,ctype="application/json"):
-            blob=body if isinstance(body,bytes) else json.dumps(body).encode()
+            blob=body if isinstance(body,bytes) else json.dumps(body,allow_nan=False).encode()
             self.send_response(status)
             self.send_header("Content-Type",ctype)
             self.send_header("Cache-Control","no-store")
@@ -208,12 +211,12 @@ def make_review_server(bundle: ReviewBundle, port: int=8766):
         def do_POST(self):
             if not local_request(self,write=True):return self.send(403,{"error":"local review only"})
             if self.path!="/api/label":return self.send(404,{"error":"not found"})
-            if self.headers.get("Content-Type","").split(";")[0]!="application/json":
+            if self.headers.get("Content-Type","").split(";")[0].strip().lower()!="application/json":
                 return self.send(415,{"error":"application/json required"})
             try:
                 length=int(self.headers.get("Content-Length","0"))
                 if not 1<=length<=4096:raise ValueError()
-                row=json.loads(self.rfile.read(length))
+                row=loads_strict_json(self.rfile.read(length))
                 if not isinstance(row,dict) or set(row)!={"id","label"}:raise ValueError()
                 bundle.label(row["id"],row["label"])
             except (ValueError,TypeError,KeyError):

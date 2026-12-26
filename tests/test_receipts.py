@@ -133,6 +133,16 @@ def test_lossy_decimal_and_lone_surrogate_rejected():
     assert raw_digest(strict_json(b'"e\\u0301"'))!=raw_digest(strict_json('"é"'.encode()))
 
 
+def test_strict_json_preserves_specific_receipt_error_messages():
+    from atif_evals.receipts import strict_json
+    with pytest.raises(ReceiptError, match="duplicate JSON member"):
+        strict_json(b'{"a":1,"a":2}')
+    with pytest.raises(ReceiptError, match="nonfinite JSON number"):
+        strict_json(b'NaN')
+    with pytest.raises(ReceiptError, match="lossy JSON decimal"):
+        strict_json(b'0.10000000000000001')
+
+
 def test_symlink_swap_after_open_validation_rejected(bundle,monkeypatch,tmp_path):
     import os
     from atif_evals import receipts

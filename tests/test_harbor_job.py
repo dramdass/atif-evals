@@ -143,3 +143,49 @@ def test_dual_snapshot_is_counted_once_and_v2_only_is_explicit(tmp_path,capsys):
     (agent/"trajectory.json").unlink()
     assert convert(tmp_path)==[]
     assert "ATIF v2" in capsys.readouterr().err
+
+
+def test_harbor_job_hardening_bool_reward_trials_bounds_symlinks_and_load(tmp_path, capsys):
+    from atif_evals.convert import harbor_job
+
+    # Bool rewards rejected (treated as unobserved None, not 1.0/0.0)
+    job = tmp_path / "job"
+    trial(job, "bool-true__X", True)
+    trial(job, "bool-false__X", False)
+    trial(job, "num__X", 1.0)
+    rows = {t.trajectory_id: t for t in harbor_job.convert(job)}
+    assert rows["bool-true__X"].extra["harbor"]["reward"] is None
+    assert rows["bool-false__X"].extra["harbor"]["reward"] is None
+    assert rows["num__X"].extra["harbor"]["reward"] == 1.0
+
+    # _trials(src) when src itself is named "agent" must not escape to src.parent
+    single = trial(tmp_path / "escape", "build-x__A", 1.0)
+    assert list(harbor_job._trials(single / "agent")) == []
+
+    # Symlink trajectory.json, result.json, and reward.txt are rejected / fail closed
+    sym_job = tmp_path / "sym_job"
+    t1 = trial(sym_job, "sym-traj__A", 1.0)
+    real_traj = tmp_path / "real_traj.json"
+    real_traj.write_text((t1 / "agent" / "trajectory.json").read_text())
+    (t1 / "agent" / "trajectory.json").unlink()
+    (t1 / "agent" / "trajectory.json").symlink_to(real_traj)
+    t2 = trial(sym_job, "sym-res__B", 1.0)
+    real_res = tmp_path / "real_res.json"
+    real_res.write_text((t2 / "result.json").read_text())
+    (t2 / "result.json").unlink()
+    (t2 / "result.json").symlink_to(real_res)
+    (t2 / "verifier" / "reward.txt").symlink_to(real_res)
+    out = harbor_job.convert(sym_job)
+    assert [t.trajectory_id for t in out] == ["sym-res__B"]
+    assert out[0].extra["harbor"]["result_error"] is True
+    assert out[0].extra["harbor"]["reward"] is None
+
+    # _load handles non-dict/list extra_forbidden locations safely without TypeError
+    bad_job = tmp_path / "bad_load"
+    tb = trial(bad_job, "bad-extra__C", 1.0)
+    doc = json.loads((tb / "agent" / "trajectory.json").read_text())
+    doc["steps"][0]["observation"] = {"results": [{"content": "x", "extra_nope": 1}]}
+    (tb / "agent" / "trajectory.json").write_text(json.dumps(doc))
+    loaded = harbor_job.convert(bad_job)
+    assert len(loaded) == 1
+    assert "steps.0.observation.results.0.extra_nope" in loaded[0].extra["harbor"]["dropped"]

@@ -108,6 +108,8 @@ def strict_json(raw):
             elif isinstance(item,list):
                 pending.extend(item)
         return result
+    except ReceiptError:
+        raise
     except (UnicodeError, json.JSONDecodeError, RecursionError, OverflowError, ValueError, InvalidOperation):
         raise ReceiptError("invalid strict JSON input") from None
 

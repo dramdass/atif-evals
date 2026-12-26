@@ -6,8 +6,47 @@ import hashlib
 import re
 import json
 import os
+import secrets
 import tempfile
 from pathlib import Path
+
+
+def _reject_nonfinite(value: str) -> None:
+    raise ValueError(f"nonfinite JSON constant: {value}")
+
+
+def loads_strict_json(raw: bytes | str):
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    return json.loads(raw, parse_constant=_reject_nonfinite)
+
+
+def open_private_dir(path: Path) -> int:
+    """Ensure path is a non-symlink directory with mode 0o700 and return its open dir_fd."""
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError("review data directory must not be a symlink")
+    if path.parent and not path.parent.exists():
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")):
+        raise ValueError("secure review directory requires POSIX directory opens")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError(f"review data directory must not be a symlink: {exc}") from exc
+    try:
+        os.fchmod(fd, 0o700)
+    except OSError as exc:
+        os.close(fd)
+        raise ValueError(f"unable to enforce private permissions on review data directory: {exc}") from exc
+    return fd
 
 
 def local_request(handler, *, write=False) -> bool:
@@ -48,14 +87,48 @@ def local_request(handler, *, write=False) -> bool:
     return True
 
 
-def write_private_json(path: Path, obj, *, indent=1) -> None:
+def write_private_json(path: Path, obj, *, indent=1, dir_fd: int | None = None) -> None:
+    payload = (json.dumps(obj, indent=indent, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+    if dir_fd is not None:
+        fname = Path(path).name
+        fd: int | None = None
+        tmp_name: str | None = None
+        for _ in range(16):
+            candidate = f".tmp-{secrets.token_hex(8)}"
+            try:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+        if fd is None or tmp_name is None:
+            raise OSError("unable to allocate temporary review file")
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as file:
+                fd = None
+                file.write(payload)
+            os.replace(tmp_name, fname, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            tmp_name = None
+        finally:
+            if fd is not None:
+                os.close(fd)
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name, dir_fd=dir_fd)
+                except OSError:
+                    pass
+        return
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
-        with os.fdopen(fd, "w") as file:
-            json.dump(obj, file, indent=indent, ensure_ascii=False)
-            file.write("\n")
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as file:
+            fd = None
+            file.write(payload)
         os.replace(name, path)
     finally:
+        if fd is not None:
+            os.close(fd)
         if os.path.exists(name):
             os.unlink(name)
 

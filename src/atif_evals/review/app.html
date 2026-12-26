@@ -109,9 +109,11 @@ function renderRecord(){
     h+='</div>'}
   $('#doc').innerHTML=h;window.scrollTo(0,0);
   document.querySelectorAll('#checkedfor input').forEach(cb=>cb.onchange=async()=>{
-    await post('/api/checked',{trajectory_id:r.id,mode:cb.dataset.mode,checked:cb.checked});S.pat=await get('/api/patterns')});
+    try{const res=await post('/api/checked',{trajectory_id:r.id,mode:cb.dataset.mode,checked:cb.checked});
+      if(!res.ok)throw Error('checked failed');S.pat=await get('/api/patterns')}
+    catch{cb.checked=!cb.checked;toast('Could not update checked status.')}});
   paint()}
-function scopeOf(a){return document.querySelector(`.scope[data-tid="${CSS.escape(a.trajectory_id)}"][data-step="${a.step_id}"][data-field="${CSS.escape(a.field)}"]`)}
+function scopeOf(a){return document.querySelector(`.scope[data-tid="${CSS.escape(String(a.trajectory_id??''))}"][data-step="${CSS.escape(String(a.step_id??''))}"][data-field="${CSS.escape(String(a.field??''))}"]`)}
 function wrap(sc,s16,e16,cls,id){
   const marks=[],w=document.createTreeWalker(sc,NodeFilter.SHOW_TEXT),nodes=[];let n,off=0;while(n=w.nextNode())nodes.push(n);
   for(const t of nodes){const L=t.length,a=Math.max(s16,off),b=Math.min(e16,off+L);
@@ -122,11 +124,11 @@ function unwrap(sel){document.querySelectorAll(sel).forEach(m=>{const p=m.parent
 function items(){const r=rec();if(!r)return[];return[...notes().filter(a=>a.trajectory_id===r.id).map(a=>({...a,_k:'ann'})),...S.sugg.filter(s=>s.trajectory_id===r.id&&s.status==='pending').map(s=>({...s,_k:'sugg'}))]}
 function paint(){
   unwrap('mark.hl');$('#margin').innerHTML='';const its=items();
-  for(const a of its){const sc=scopeOf(a);if(!sc)continue;const t=sc.textContent;
-    let s=a.start,e=a.end;if(Array.from(t).slice(s,e).join('')!==a.quote){const i=t.indexOf(a.quote);if(i<0)continue;s=toCP(t,i);e=s+Array.from(a.quote).length}
+  for(const a of its){const sc=scopeOf(a);if(!sc)continue;const t=sc.textContent,q=String(a.quote??'');if(!q)continue;
+    let s=a.start,e=a.end;if(Array.from(t).slice(s,e).join('')!==q){const i=t.indexOf(q);if(i<0)continue;s=toCP(t,i);e=s+Array.from(q).length}
     const ms=wrap(sc,toU16(t,s),toU16(t,e),'hl'+(a._k==='sugg'?' sugg':''),a.id);a._m=ms[0];const d=sc.closest('details');if(d)d.open=true}
   for(const a of its){if(!a._m)continue;const n=document.createElement('div');n.className='mnote'+(a._k==='sugg'?' sugg':'');n.dataset.aid=a.id;
-    n.innerHTML=(a._k==='sugg'?`<div class="tag">agent suggestion${a.mode?' · '+esc(a.mode):''}</div>`:'')+`<div class="q">“${esc(a.quote.slice(0,140))}”</div><div>${esc(a.note)}</div>`+
+    n.innerHTML=(a._k==='sugg'?`<div class="tag">agent suggestion${a.mode?' · '+esc(a.mode):''}</div>`:'')+`<div class="q">“${esc(String(a.quote ?? '').slice(0,140))}”</div><div>${esc(a.note)}</div>`+
       (a._k==='sugg'?'<div class="acts"><button data-act="acc">Accept</button><button data-act="dis">Dismiss</button></div>':'<div class="acts"><button data-act="edit">Edit</button><button data-act="del">Delete</button></div>');
     $('#margin').appendChild(n);a._n=n}
   layout(its)}
@@ -155,10 +157,20 @@ function cancelPending(){unwrap('mark.pending');S.pending=null;$('#pop').style.d
 $('#pop-in').addEventListener('keydown',e=>{if(e.key==='Escape')cancelPending();
   if(e.key==='Enter'&&e.target.value.trim()){notes().push({id:uid(),...S.pending,note:e.target.value.trim(),by:'human'});cancelPending();saveAnn();paint()}});
 document.addEventListener('mousedown',e=>{if(S.pending&&!e.target.closest('#pop'))cancelPending()});
-function resolveSugg(ids,accept){const upd=[];
-  for(const id of ids){const s=S.sugg.find(x=>x.id===id);if(!s||s.status!=='pending')continue;s.status=accept?'accepted':'dismissed';upd.push({id,status:s.status});
-    if(accept)notes().push({id:'s-'+s.id,trajectory_id:s.trajectory_id,step_id:s.step_id,field:s.field,start:s.start,end:s.end,quote:s.quote,note:s.note,by:'agent-accepted'})}
-  post('/api/suggestions',upd);if(accept)saveAnn();stat();render()}
+async function resolveSugg(ids,accept){const chosen=[],upd=[],added=[];
+  for(const id of ids){const s=S.sugg.find(x=>x.id===id);if(!s||s.status!=='pending')continue;chosen.push(s);upd.push({id,status:accept?'accepted':'dismissed'});
+    if(accept)added.push({id:'s-'+s.id,trajectory_id:s.trajectory_id,step_id:s.step_id,field:s.field,start:s.start,end:s.end,quote:s.quote,note:s.note,by:'agent-accepted'})}
+  if(!upd.length)return;
+  try{
+    if(accept){if(!await pendingSave){toast('Save outstanding notes first.');return}
+      const nextAnn={...S.ann,annotations:[...notes(),...added]};
+      const ra=await post('/api/annotations',nextAnn);if(!ra.ok)throw Error('annotations failed');
+      const rs=await post('/api/suggestions',upd);if(!rs.ok){S.ann=await get('/api/annotations');throw Error('suggestions failed')}
+      S.ann=nextAnn}
+    else{const rs=await post('/api/suggestions',upd);if(!rs.ok)throw Error('suggestions failed')}
+    for(const s of chosen)s.status=accept?'accepted':'dismissed';
+    stat();render()}
+  catch{toast('Could not update suggestions. Try again.')}}
 
 function hull(P){P=P.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);if(P.length<3)return P;const cr=(o,a,b)=>(a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0]);const lo=[],up=[];
   for(const p of P){while(lo.length>=2&&cr(lo.at(-2),lo.at(-1),p)<=0)lo.pop();lo.push(p)}for(const p of P.slice().reverse()){while(up.length>=2&&cr(up.at(-2),up.at(-1),p)<=0)up.pop();up.push(p)}
@@ -199,13 +211,22 @@ function renderQuick(){const q=quickQ(),s=q[0],el=$('#quick'),all=S.sugg.filter(
   $('#qy').onclick=()=>quick(true);$('#qn').onclick=()=>quick(false);$('#qs').onclick=()=>quick(null);$('#qu').onclick=undo;
   $('#qo').onclick=()=>{const i=S.samples.findIndex(r=>r.id===s.trajectory_id);if(i>=0){S.cur=i;show('content')}}}
 async function quick(ans){const s=quickQ()[0];if(!s)return;
-  if(ans===null){s.status='skipped';await post('/api/suggestions',[{id:s.id,status:'skipped'}])}
-  else{await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,failed:ans,step_id:s.step_id,field:s.field,quote:s.quote,suggestion_id:s.id});s.status='labeled'}
-  S.done.push(s);S.ann=await get('/api/annotations');renderQuick();stat()}
-async function undo(){const s=S.done.pop();if(!s)return;
-  if(s.status==='skipped')await post('/api/suggestions',[{id:s.id,status:'pending'}]);
-  else await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,clear:true,suggestion_id:s.id});
-  s.status='pending';S.sugg=[s,...S.sugg.filter(x=>x!==s)];S.ann=await get('/api/annotations');renderQuick();stat()}
+  try{
+    const r=ans===null
+      ?await post('/api/suggestions',[{id:s.id,status:'skipped'}])
+      :await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,failed:ans,step_id:s.step_id,field:s.field,quote:s.quote,suggestion_id:s.id});
+    if(!r.ok)throw Error('quick failed');
+    s.status=ans===null?'skipped':'labeled';
+    S.done.push(s);S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');renderQuick();stat()}
+  catch{toast('Label not saved. Try again.')}}
+async function undo(){const s=S.done.at(-1);if(!s)return;
+  try{
+    const r=s.status==='skipped'
+      ?await post('/api/suggestions',[{id:s.id,status:'pending'}])
+      :await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,clear:true,suggestion_id:s.id});
+    if(!r.ok)throw Error('undo failed');
+    S.done.pop();s.status='pending';S.sugg=[s,...S.sugg.filter(x=>x!==s)];S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');renderQuick();stat()}
+  catch{toast('Undo failed. Try again.')}}
 function render(){if(S.view==='quick')renderQuick();if(S.view==='content')renderRecord();if(S.view==='map')renderMap();if(S.view==='progress')renderProgress()}
 function show(v){S.view=v;document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));fillPick();render()}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>show(b.dataset.v));

@@ -47,3 +47,27 @@ def test_cli_timeout_and_private_error_redaction(tmp_path,monkeypatch):
     with pytest.raises(RuntimeError) as err:
         asyncio.run(model.generate([ChatMessageUser(content="synthetic")],[],None,GenerateConfig()))
     assert "PRIVATE_SENTINEL" not in str(err.value)
+
+
+@pytest.mark.parametrize("bad_env", ["not-a-number", "nan", "inf", "-inf", "0", "-5"])
+def test_cli_validates_timeout_before_spawning_subprocess(tmp_path, monkeypatch, bad_env):
+    marker = tmp_path / "spawned"
+    p = executable(tmp_path, f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n")
+    monkeypatch.setenv("CLAUDE_CLI", str(p))
+    monkeypatch.setenv("CLAUDE_CLI_TIMEOUT_SECONDS", bad_env)
+    model = provider().ClaudeCLI("test")
+    with pytest.raises(ValueError):
+        asyncio.run(model.generate([ChatMessageUser(content="synthetic")], [], None, GenerateConfig()))
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("bad_cfg", [float("nan"), float("inf"), 0, -1])
+def test_cli_validates_config_timeout_before_spawning_subprocess(tmp_path, monkeypatch, bad_cfg):
+    marker = tmp_path / "spawned"
+    p = executable(tmp_path, f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n")
+    monkeypatch.setenv("CLAUDE_CLI", str(p))
+    monkeypatch.setenv("CLAUDE_CLI_TIMEOUT_SECONDS", "30")
+    model = provider().ClaudeCLI("test")
+    with pytest.raises(ValueError):
+        asyncio.run(model.generate([ChatMessageUser(content="synthetic")], [], None, GenerateConfig(timeout=bad_cfg)))
+    assert not marker.exists()

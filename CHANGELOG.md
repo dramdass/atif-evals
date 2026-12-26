@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.11
+
+- Fix default `build --out evals/atif` layout by materializing validated copies under `out/trajectories/` when sources lie outside `out.parent`, and wire `--eval-dir` digest verification into `suggest`.
+- Harden `toolcalls.py` quoted-redirect (`>`, `tee`) and command-substitution (`$()`, backtick) detection.
+- Harden review server, `classification.py`, `labels.py`, `app.html`, `validate` CLI, Harbor/interaction converters, `atif-capture.sh`, `receipts.py` diagnostics, and `tb2-audit` tracker/workflow.
+
 ## 0.1.10
 
 - Restrict ATIF field path resolution to allowlisted step fields and Pydantic model fields; reject dunder/private attribute traversal in labels and the review server.
