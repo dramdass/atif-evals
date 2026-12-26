@@ -109,3 +109,75 @@ def test_missing_trace_and_cli_error_no_report(bundle,capsys):
     assert main(["join-decision-receipts",str(traces),"--receipts",str(r),"--receipt-sha256",h])==1
     out=capsys.readouterr()
     assert not out.out and "no report" in out.err
+
+
+def test_decimal_collision_rejected_before_join(bundle):
+    traces,r,_,docs,items=bundle
+    docs[0]["extra"]["value"]=0.0
+    f=traces/"0.json"
+    f.write_text(json.dumps(docs[0]))
+    items[0]["trace_sha256"]=raw_digest(docs[0])
+    h=write_receipts(r,items)
+    assert join(traces,r,h)["candidate_decisions"]==2
+    f.write_text(f.read_text().replace('"value": 0.0','"value": 1e-9999'))
+    with pytest.raises(ReceiptError):join(traces,r,h)
+
+
+def test_lossy_decimal_and_lone_surrogate_rejected():
+    from atif_evals.receipts import strict_json
+    for raw in (b'9007199254740993.0',b'1e-9999',b'0.10000000000000001',
+                b'"\\ud800"',b'{"\\udfff":1}',b'1e99999999999999999999'):
+        with pytest.raises(ReceiptError):strict_json(raw)
+    assert raw_digest(strict_json(b'0.100e0'))==raw_digest(strict_json(b'0.1'))
+    assert raw_digest(strict_json(b'"\\ud83d\\ude00"'))==raw_digest(strict_json('"😀"'.encode()))
+    assert raw_digest(strict_json(b'"e\\u0301"'))!=raw_digest(strict_json('"é"'.encode()))
+
+
+def test_symlink_swap_after_open_validation_rejected(bundle,monkeypatch,tmp_path):
+    import os
+    from atif_evals import receipts
+    traces,r,h,_,_=bundle
+    candidate=traces/"0.json"
+    replacement=tmp_path/"replacement.json"
+    replacement.write_bytes(candidate.read_bytes())
+    old=os.open
+    # Swap after directory enumeration, immediately before actual file open.
+    # Old check-then-open code followed this symlink; the opened fd now rejects.
+    def race(path,flags,*args,**kwargs):
+        if path=="0.json" and kwargs.get("dir_fd") is not None:
+            candidate.unlink()
+            candidate.symlink_to(replacement)
+        return old(path,flags,*args,**kwargs)
+    monkeypatch.setattr(receipts.os,"open",race)
+    with pytest.raises(ReceiptError):join(traces,r,h)
+
+
+def test_fifo_and_directory_symlink_rejected(bundle,tmp_path):
+    import os
+    traces,r,h,_,_=bundle
+    link=tmp_path/"link"
+    link.symlink_to(traces,target_is_directory=True)
+    with pytest.raises(ReceiptError):join(link,r,h)
+    p=traces/"0.json";p.unlink();os.mkfifo(p)
+    # O_NONBLOCK + fstat prevents blocking on the FIFO.
+    with pytest.raises(ReceiptError):join(traces,r,h)
+
+
+def test_changed_candidate_census_fails(bundle,monkeypatch):
+    from atif_evals import receipts
+    traces,r,h,_,_=bundle
+    old=receipts.read_candidate
+    def changed(*args,**kwargs):
+        result=old(*args,**kwargs)
+        (traces/"new.json").write_text("{}")
+        return result
+    monkeypatch.setattr(receipts,"read_candidate",changed)
+    with pytest.raises(ReceiptError):join(traces,r,h)
+
+
+@pytest.mark.parametrize("flag",[None,0,"",[],{}])
+def test_malformed_falsey_partial_capture_not_observable(flag):
+    doc=candidate(1)
+    doc["extra"]={"partial_capture":flag}
+    window=list(iter_windows(doc))[0]
+    assert window.capture=="message_only" and window.action=="not_observable"

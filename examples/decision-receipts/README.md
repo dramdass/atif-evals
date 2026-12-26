@@ -33,11 +33,22 @@ partial captures; zero are eligible as complete trajectories. See
   `json.dumps(raw_object, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)`.
   This explicitly versioned Python JSON encoding is not RFC 8785 or the
   normalized ATIF trajectory digest. Reordered object members and indentation
-  preserve the digest. Changing semantic content does not.
+  preserve the digest. Changing an accepted semantic value changes it.
+  Decimal tokens must survive Python's shortest float representation without
+  changing their mathematical value; lossy precision or underflow is rejected
+  before hashing. Ordinary equivalent spellings such as `0.100e0` and `0.1`
+  remain compatible. Unpaired Unicode surrogate escapes are rejected; Unicode
+  is not normalized. Integers retain Python's exact integer representation.
+  This narrows accepted inputs without changing existing valid digest bytes.
 - The join checks strict bounded JSON, ATIF schema, candidate-only declaration,
   unique decision and trajectory IDs and trace digests, and a one-to-one
   receipt match. Missing, duplicated, swapped, unrecognized or mismatched
-  inputs fail the whole report. Only aggregate counts are emitted, no input
+  inputs fail the whole report. On POSIX, directory descriptors pin candidate
+  inputs, last-component symlinks are never followed, opened files must be
+  regular, and candidate directory entries are checked again after the join.
+  Explicit path ancestors are resolved by the operating system; this is not
+  a filesystem sandbox or proof against an adversary with the same user ID.
+  Only aggregate counts are emitted, no input
   text, identities, raw receipts or paths.
 
 Hashes bind content, **not authenticity or verifier independence**. Obtain

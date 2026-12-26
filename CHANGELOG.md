@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.9
+
+- Reject lossy decimal JSON tokens before receipt hashing: distinct values that underflow or round to the same float no longer share an accepted digest. Reject unpaired Unicode surrogate escapes; compatible canonical digests are unchanged.
+- Open receipt and candidate files without following final-component symlinks; pin candidate directory descriptors, check opened file types and census before reporting, and reject non-regular files without blocking.
+- Treat malformed falsey partial-capture flags as unobservable, not complete capture.
+
 ## 0.1.8
 
 - Add a strict local partial-decision join using a separately trusted verifier receipt-file digest and versioned raw trace digest. Return aggregate outcomes only; never upgrade capture eligibility.
