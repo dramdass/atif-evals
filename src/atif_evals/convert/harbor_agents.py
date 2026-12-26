@@ -17,6 +17,8 @@ from harbor.models.trajectories import Trajectory
 from .. import atif
 
 logging.getLogger("harbor").setLevel(logging.ERROR)
+# Raw agent session logs (diffs, tool outputs) routinely exceed normalized ATIF sizes.
+MAX_SESSION_BYTES = 200 * 1024 * 1024
 
 
 def _safe_session_component(sid: str) -> str:
@@ -29,7 +31,7 @@ def _safe_session_component(sid: str) -> str:
 
 def _session_id(src: Path, raw: bytes | None = None) -> str:
     """The session ID the log records, else the file name: never a temp-dir name."""
-    data = raw if raw is not None else atif.read_regular_bytes(src)
+    data = raw if raw is not None else atif.read_regular_bytes(src, MAX_SESSION_BYTES)
     for line in data.decode("utf-8").splitlines():
         try:
             e = json.loads(line)
@@ -46,7 +48,7 @@ def _session_id(src: Path, raw: bytes | None = None) -> str:
 def claude(src: Path) -> list[Trajectory]:
     from harbor.agents.installed.claude_code import ClaudeCode
 
-    raw = atif.read_regular_bytes(src)
+    raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         sess = tmp / "sessions" / _session_id(src, raw)
@@ -59,7 +61,7 @@ def claude(src: Path) -> list[Trajectory]:
 def pi(src: Path) -> list[Trajectory]:
     from harbor.agents.installed.pi import Pi
 
-    raw = atif.read_regular_bytes(src)
+    raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         sess = tmp / "pi" / "sessions"
@@ -72,7 +74,7 @@ def pi(src: Path) -> list[Trajectory]:
 def codex(src: Path) -> list[Trajectory]:
     from harbor.agents.installed.codex import Codex
 
-    raw = atif.read_regular_bytes(src)
+    raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         sess = tmp / "sessions" / "2026" / "01" / "01"

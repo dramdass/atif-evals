@@ -90,3 +90,15 @@ def test_convert_hardening_non_dict_jsonl_symlinks_and_atomic_0600(tmp_path):
     with pytest.raises(ValueError, match="symlink"):
         convert(FIX / "claude" / "session.jsonl", "claude-session", out_dir)
     assert target.read_text() == "keep"
+
+
+def test_harbor_agents_session_size_limit(tmp_path, monkeypatch):
+    from atif_evals.convert import harbor_agents
+
+    assert harbor_agents.MAX_SESSION_BYTES >= 200 * 1024 * 1024
+    assert harbor_agents.MAX_SESSION_BYTES > atif.MAX_BYTES
+
+    src = FIX / "claude" / "session.jsonl"
+    monkeypatch.setattr(harbor_agents, "MAX_SESSION_BYTES", src.stat().st_size - 1)
+    with pytest.raises(atif.AtifError, match="exceeds"):
+        harbor_agents.claude(src)
