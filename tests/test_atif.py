@@ -102,16 +102,24 @@ def test_validate_cli_hardening(tmp_path, capsys):
     assert main(["validate", str(tmp_path / "missing")]) == 1
     capsys.readouterr()
 
-    # Non-directory regular file -> exit 1
+    # Invalid single regular file -> exit 1
     reg = tmp_path / "file.json"
     reg.write_text("{}")
     assert main(["validate", str(reg)]) == 1
     capsys.readouterr()
 
-    # Symlink dir -> exit 1
+    # Symlink dir -> exit 1; valid single file -> exit 0; symlink single file & v2 single file -> exit 1
     real_dir = tmp_path / "real"
     real_dir.mkdir()
     write_traj(real_dir, "a", trajectory_id="a")
+    assert main(["validate", str(real_dir / "a.json")]) == 0
+    sym_file = tmp_path / "sym_file.json"
+    sym_file.symlink_to(real_dir / "a.json")
+    assert main(["validate", str(sym_file)]) == 1
+    v2_single = tmp_path / "single.atif.jsonl"
+    v2_single.write_text('{"type":"header"}\n')
+    assert main(["validate", str(v2_single)]) == 1
+    capsys.readouterr()
     sym_dir = tmp_path / "sym_dir"
     sym_dir.symlink_to(real_dir, target_is_directory=True)
     assert main(["validate", str(sym_dir)]) == 1

@@ -23,14 +23,32 @@ def _validate(sub):
     p.add_argument("dir", type=Path)
 
     def run(a):
+        import errno
         import os
 
         if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK") and hasattr(os, "O_DIRECTORY")):
             print("secure local directory input requires POSIX directory opens", file=sys.stderr)
             return 1
+        v2_suffixes = (
+            (".atif.jsonl", "ATIF v2 snapshot without a v1 counterpart is not supported"),
+            (".atif.jsonl.gz", "ATIF v2 snapshot without a v1 counterpart is not supported"),
+            (".atif-e.jsonl", "ATIF v2 event stream without a v1 snapshot is not supported"),
+            (".atif-e.jsonl.gz", "ATIF v2 event stream without a v1 snapshot is not supported"),
+        )
         try:
             dir_fd = os.open(a.dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_DIRECTORY)
         except OSError as exc:
+            if exc.errno == errno.ENOTDIR:
+                for suffix, msg in v2_suffixes:
+                    if a.dir.name.endswith(suffix):
+                        print(f"{a.dir}: {msg}", file=sys.stderr)
+                        return 1
+                try:
+                    atif.load(a.dir)
+                except atif.AtifError as e:
+                    print(f"{a.dir}: {e}", file=sys.stderr)
+                    return 1
+                return 0
             print(f"{a.dir}: {exc}", file=sys.stderr)
             return 1
         bad = 0
@@ -39,12 +57,7 @@ def _validate(sub):
             with os.scandir(dir_fd) as entries:
                 names = sorted(entry.name for entry in entries)
             name_set = set(names)
-            for suffix, msg in (
-                (".atif.jsonl", "ATIF v2 snapshot without a v1 counterpart is not supported"),
-                (".atif.jsonl.gz", "ATIF v2 snapshot without a v1 counterpart is not supported"),
-                (".atif-e.jsonl", "ATIF v2 event stream without a v1 snapshot is not supported"),
-                (".atif-e.jsonl.gz", "ATIF v2 event stream without a v1 snapshot is not supported"),
-            ):
+            for suffix, msg in v2_suffixes:
                 for name in names:
                     if name.endswith(suffix) and (name.removesuffix(suffix) + ".json") not in name_set:
                         print(f"{a.dir / name}: {msg}", file=sys.stderr)
