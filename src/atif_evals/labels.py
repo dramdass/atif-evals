@@ -1,7 +1,7 @@
 """Review labels: notes anchored in ATIF trajectories, grouped into failure modes."""
 from __future__ import annotations
 
-import json
+import os
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -39,10 +39,11 @@ class LabelSet(BaseModel):
     patterns: list[Pattern]
 
 
-def _read(path: Path, key: str) -> list:
+def _read(path: Path, key: str, *, dir_fd: int | None = None) -> list:
     try:
-        doc = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as e:
+        raw = atif.read_regular_bytes(path, dir_fd=dir_fd)
+        doc = atif.loads_strict_json(raw)
+    except (atif.AtifError, OSError, UnicodeDecodeError, ValueError) as e:
         raise LabelError(f"{path}: {e}") from e
     if not isinstance(doc, dict) or type(doc.get("schema_version")) is not int or doc.get("schema_version") != SCHEMA_VERSION:
         raise LabelError(f"{path}: needs \"schema_version\": {SCHEMA_VERSION}")
@@ -58,10 +59,16 @@ def validate_mode_name(name: str) -> None:
 def load_labels(d: Path) -> LabelSet:
     d = Path(d)
     try:
-        ls = LabelSet(annotations=_read(d / "annotations.json", "annotations"),
-                        patterns=_read(d / "patterns.json", "patterns"))
+        dir_fd = atif.open_dir_nofollow(d)
+    except atif.AtifError as e:
+        raise LabelError(str(e)) from e
+    try:
+        ls = LabelSet(annotations=_read(Path("annotations.json"), "annotations", dir_fd=dir_fd),
+                        patterns=_read(Path("patterns.json"), "patterns", dir_fd=dir_fd))
     except ValidationError as e:
         raise LabelError(f"{d}: {e}") from e
+    finally:
+        os.close(dir_fd)
     ids = [a.id for a in ls.annotations]
     for a in ls.annotations:
         if not atif.is_valid_field(a.field):

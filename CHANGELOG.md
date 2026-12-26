@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.12
+
+- Eliminate intermediate-symlink escapes in `convert/harbor_job.py` and `report.py` via step-by-step `dir_fd` `O_NOFOLLOW` directory opens.
+- Add `atif.read_local_eval_log` with bounded ZIP-bomb/encrypted-entry checks and route all converters, eval log readers, `labels.py`, `runtime.py`, `harbor_tasks.py`, and CLI commands through bounded `O_NOFOLLOW` reads and strict finite JSON parsing/serialization.
+- Enforce root containment, intermediate symlink rejection, mandatory `trajectory_sha256` verification, and mode-name validation in `quick.py`.
+- Replace `shutil.copytree` in `harbor_tasks.py` with a no-follow regular-file copy walker; require exactly one `.eval` file in `templates/harbor/test.sh`.
+- Harden review servers (`daemon_threads`, socket timeouts, `/api/label` write ordering, `/api/annotations` & `/api/patterns` referential integrity, strict `/api/suggestions` schema/bounds, clean error handling), `app.html` map/quick-label guards, `build.py` & `classification.py` atomic `dir_fd` `0600` writes, `breakdown.py` finite rewards, `report.py` calibration verification, `atif.py` `_text_parts`, `toolcalls.py` process-substitution/`awk`/`sed`/`git`/`inert` checks, `claude_cli.py` model validation/output caps, and least-privilege Node 24 CI workflows.
+
 ## 0.1.11
 
 - Fix default `build --out evals/atif` layout by materializing validated copies under `out/trajectories/` when sources lie outside `out.parent`, and wire `--eval-dir` digest verification into `suggest`.

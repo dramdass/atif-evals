@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
 import stat
+import zipfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,10 @@ from harbor.models.trajectories import Step, Trajectory
 from pydantic import ValidationError
 
 MAX_BYTES = 64 * 1024 * 1024
+MAX_SESSION_BYTES = 200 * 1024 * 1024
+MAX_EVAL_LOG_BYTES = 200 * 1024 * 1024
+MAX_EVAL_LOG_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+MAX_EVAL_LOG_ENTRIES = 10_000
 _V2_SUFFIXES = (".atif.jsonl", ".atif-e.jsonl", ".atif.jsonl.gz", ".atif-e.jsonl.gz")
 
 
@@ -22,13 +29,45 @@ class AtifError(Exception):
     pass
 
 
+def _reject_nonfinite(value: str) -> None:
+    raise ValueError(f"nonfinite JSON constant: {value}")
+
+
+def loads_strict_json(raw: bytes | str):
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    return json.loads(raw, parse_constant=_reject_nonfinite)
+
+
+def open_dir_nofollow(path: Path | str, *, dir_fd: int | None = None) -> int:
+    """Open a local directory without following the final symlink or blocking on FIFOs."""
+    if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK") and hasattr(os, "O_DIRECTORY")):
+        raise AtifError("secure local directory input requires POSIX directory opens")
+    target: Path | str = path
+    if dir_fd is not None:
+        p = Path(path)
+        if p.is_absolute() or len(p.parts) != 1 or p.name in ("", ".", ".."):
+            raise AtifError(f"{path}: expected a single relative directory name")
+        target = p.name
+    try:
+        return os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except (OSError, NotImplementedError) as exc:
+        raise AtifError(f"{path}: {exc}") from exc
+
+
 def read_regular_bytes(path: Path | str, limit: int = MAX_BYTES, *, dir_fd: int | None = None) -> bytes:
     """Open once without following the final symlink or blocking on FIFOs, verify regular file, read bounded bytes."""
     if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK")):
         raise AtifError("secure local file input requires POSIX no-follow file opens")
+    target: Path | str = path
+    if dir_fd is not None:
+        p = Path(path)
+        if p.is_absolute() or len(p.parts) != 1 or p.name in ("", ".", ".."):
+            raise AtifError(f"{path}: expected a single relative filename")
+        target = p.name
     fd: int | None = None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise AtifError(f"{path}: expected a regular local file")
         with os.fdopen(fd, "rb") as handle:
@@ -46,19 +85,75 @@ def read_regular_bytes(path: Path | str, limit: int = MAX_BYTES, *, dir_fd: int 
     return data
 
 
+def read_local_eval_log(
+    path: Path | str,
+    *,
+    header_only: bool = False,
+    max_bytes: int = MAX_EVAL_LOG_BYTES,
+    max_uncompressed_bytes: int = MAX_EVAL_LOG_UNCOMPRESSED_BYTES,
+    max_entries: int = MAX_EVAL_LOG_ENTRIES,
+    dir_fd: int | None = None,
+):
+    """Read a local Inspect .eval/.json log safely without fsspec, symlinks, or ZIP bombs."""
+    from inspect_ai.log import read_eval_log
+
+    raw = read_regular_bytes(Path(path), max_bytes, dir_fd=dir_fd)
+    if raw[:2] == b"PK":
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+                infos = zf.infolist()
+                if len(infos) > max_entries:
+                    raise AtifError(f"{path}: eval archive exceeds {max_entries} entries")
+                declared_total = 0
+                actual_total = 0
+                for info in infos:
+                    if info.flag_bits & 0x1:
+                        raise AtifError(f"{path}: encrypted eval archive entries are not supported")
+                    if info.file_size < 0:
+                        raise AtifError(f"{path}: invalid eval archive entry size")
+                    declared_total += info.file_size
+                    if declared_total > max_uncompressed_bytes:
+                        raise AtifError(f"{path}: eval archive uncompressed size exceeds {max_uncompressed_bytes} bytes")
+                    with zf.open(info, "r") as member:
+                        while True:
+                            chunk = member.read(65536)
+                            if not chunk:
+                                break
+                            actual_total += len(chunk)
+                            if actual_total > max_uncompressed_bytes:
+                                raise AtifError(f"{path}: eval archive uncompressed size exceeds {max_uncompressed_bytes} bytes")
+        except AtifError:
+            raise
+        except (zipfile.BadZipFile, zlib.error, RuntimeError, ValueError, OSError) as exc:
+            raise AtifError(f"{path}: invalid eval archive: {exc}") from exc
+        fmt = "eval"
+    elif raw.lstrip()[:1] == b"{":
+        try:
+            loads_strict_json(raw)
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise AtifError(f"{path}: invalid JSON eval log: {exc}") from exc
+        fmt = "json"
+    else:
+        raise AtifError(f"{path}: unsupported local eval log format")
+    try:
+        return read_eval_log(io.BytesIO(raw), header_only=header_only, format=fmt)
+    except Exception as exc:
+        raise AtifError(f"{path}: unable to read eval log: {exc}") from exc
+
+
 def load(path: Path, *, dir_fd: int | None = None) -> Trajectory:
     path = Path(path)
     if path.name.endswith(_V2_SUFFIXES):
         raise AtifError("ATIF v2 is not supported by this release; provide a v1 trajectory.json snapshot")
     try:
         raw = read_regular_bytes(path, MAX_BYTES, dir_fd=dir_fd)
-        data = json.loads(raw.decode("utf-8"))
+        data = loads_strict_json(raw)
         if isinstance(data, dict) and str(data.get("schema_version", "")).startswith("ATIF-v2"):
             raise AtifError("ATIF v2 is not supported by this release; provide a v1 snapshot")
         return Trajectory.model_validate(data)
     except AtifError:
         raise
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError) as e:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, ValidationError) as e:
         raise AtifError(f"{path}: {e}") from e
 
 
@@ -85,7 +180,7 @@ def task_id(t: Trajectory, path: Path) -> str:
 def trajectory_digest(t: Trajectory) -> str:
     """SHA-256 of the validated normalized trajectory, independent of JSON layout."""
     content = json.dumps(t.model_dump(mode="json", exclude_none=True), sort_keys=True,
-                         separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                         separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     return hashlib.sha256(content).hexdigest()
 
 
@@ -156,7 +251,8 @@ def _plain(v: Any) -> Any:
 
 def _text_parts(v: Any) -> str | None:
     """Multimodal content: the text parts joined, when every part is text."""
-    if isinstance(v, list) and v and all(isinstance(p, dict) and p.get("type") == "text" for p in v):
+    if (isinstance(v, list) and v
+            and all(isinstance(p, dict) and p.get("type") == "text" and isinstance(p.get("text", ""), str) for p in v)):
         return "\n".join(p.get("text", "") for p in v)
     return None
 
@@ -168,7 +264,8 @@ def canonical(v: Any) -> str:
     """
     if not isinstance(v, str):
         v = _plain(v)
-        v = _text_parts(v) or json.dumps(v, sort_keys=True, indent=2, ensure_ascii=False)
+        text = _text_parts(v)
+        v = text if text is not None else json.dumps(v, sort_keys=True, indent=2, ensure_ascii=False, allow_nan=False)
     return v.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
 
 

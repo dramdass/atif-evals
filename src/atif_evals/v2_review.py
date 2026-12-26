@@ -69,7 +69,7 @@ def project(source: Path, trajectory_id: str) -> Trajectory:
         if any(str(f.severity) == "ERROR" for f in losses):
             raise AtifError("v2 review downgrade reported errors")
         data = rows[0].model_dump(mode="json", exclude_none=True)
-        identity = hashlib.sha256(json.dumps([row.session_id, row.trajectory_id], separators=(",", ":")).encode()).hexdigest()
+        identity = hashlib.sha256(json.dumps([row.session_id, row.trajectory_id], separators=(",", ":"), allow_nan=False).encode()).hexdigest()
         data["trajectory_id"] = "v2-review-" + identity
         # Do not import any reward, verifier outcome or arbitrary upstream extra.
         data["extra"] = {
@@ -104,7 +104,7 @@ def write_projection(source: Path, trajectory_id: str, output: Path) -> Path:
         os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             fd = None
-            handle.write(json.dumps(t.model_dump(mode="json", exclude_none=True), indent=2, ensure_ascii=False) + "\n")
+            handle.write(json.dumps(t.model_dump(mode="json", exclude_none=True), indent=2, ensure_ascii=False, allow_nan=False) + "\n")
     except OSError as exc:
         raise AtifError("v2 review output could not be created exclusively") from exc
     finally:

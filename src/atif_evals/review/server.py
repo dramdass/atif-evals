@@ -24,12 +24,17 @@ from ..labels import Annotation, Pattern, SCHEMA_VERSION, validate_mode_name
 from .security import loads_strict_json, local_request, open_private_dir, review_headers, write_private_json
 
 APP = Path(__file__).parent / "app.html"
-_SUGG_STR_FIELDS = ("trajectory_id", "field", "quote", "note", "mode", "status")
+_SUGG_STR_FIELDS = ("id", "trajectory_id", "field", "quote", "note", "mode", "status", "verdict", "explanation")
 _SUGG_INT_FIELDS = ("step_id", "start", "end")
+_SUGG_ALLOWED_KEYS = frozenset(_SUGG_STR_FIELDS) | frozenset(_SUGG_INT_FIELDS)
+MAX_SUGGESTIONS = 50_000
+MAX_SUGGESTIONS_BYTES = 16 * 1024 * 1024
 
 
 def _valid_suggestion(s) -> bool:
-    if not isinstance(s, dict) or not isinstance(s.get("id"), str) or not s["id"]:
+    if not isinstance(s, dict) or not set(s).issubset(_SUGG_ALLOWED_KEYS):
+        return False
+    if not isinstance(s.get("id"), str) or not s["id"]:
         return False
     for k in _SUGG_STR_FIELDS:
         if k in s and not isinstance(s[k], str):
@@ -83,9 +88,17 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
 
     def sample_ids():
         ids = read("samples")
-        return [i for i in ids if i in trajs] if ids is not None else sorted(trajs)
+        if ids is not None and not isinstance(ids, list):
+            raise ValueError("samples.json must contain a list")
+        return [i for i in ids if isinstance(i, str) and i in trajs] if ids is not None else sorted(trajs)
 
     class H(BaseHTTPRequestHandler):
+        timeout = 15.0
+
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(self.timeout)
+
         def log_message(self, *a):
             pass
 
@@ -111,7 +124,7 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                     return self.send(200, [_sample(i, *trajs[i]) for i in sample_ids()])
                 if p in ("/api/annotations", "/api/patterns", "/api/suggestions", "/api/graph"):
                     return self.send(200, read(p.rsplit("/", 1)[1]))
-            except (atif.AtifError, ValueError):
+            except (atif.AtifError, ValueError, KeyError, TypeError, json.JSONDecodeError, OSError):
                 return self.send(500, {"error": "invalid review data file"})
             self.send(404, {"error": "not found"})
 
@@ -126,20 +139,29 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 1 <= length <= 16_000_000:
                     return self.send(413, {"error": "invalid request length"})
-                body = loads_strict_json(self.rfile.read(length))
-            except (ValueError, TypeError):
+                raw_body = self.rfile.read(length)
+                if len(raw_body) != length:
+                    return self.send(400, {"error": "incomplete request body"})
+                body = loads_strict_json(raw_body)
+            except TimeoutError:
+                return self.send(408, {"error": "request timed out"})
+            except (ValueError, TypeError, UnicodeDecodeError):
                 return self.send(400, {"error": "invalid JSON"})
             try:
                 with lock:
                     return self._update(p, body)
-            except atif.AtifError:
+            except (atif.AtifError, ValueError, KeyError, TypeError, json.JSONDecodeError, OSError):
                 return self.send(500, {"error": "invalid review data file"})
 
         def _update(self, p, body):
             if p == "/api/samples":
                 if not isinstance(body, list) or not all(isinstance(i, str) for i in body):
                     return self.send(400, {"error": "samples must be a list of trajectory IDs"})
-                cur = read("samples") or []
+                cur = read("samples")
+                if cur is None:
+                    cur = []
+                elif not isinstance(cur, list):
+                    raise ValueError("samples.json must contain a list")
                 write("samples", cur + [i for i in body if i in trajs and i not in cur])
             elif p == "/api/annotations":
                 if (not isinstance(body, dict) or not _valid_schema_version(body)
@@ -159,6 +181,19 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 unknown = sorted({a.trajectory_id for a in parsed} - set(trajs))
                 if unknown:
                     return self.send(400, {"error": f"notes for trajectories not in this directory: {unknown[:5]}"})
+                pats = read("patterns")
+                if not isinstance(pats, dict) or not isinstance(pats.get("patterns"), list):
+                    raise ValueError("patterns.json is malformed")
+                referenced = {
+                    i
+                    for m in pats["patterns"]
+                    if isinstance(m, dict)
+                    for i in (m.get("annotation_ids") or [])
+                    if isinstance(i, str)
+                }
+                dangling = sorted(referenced - set(ids))
+                if dangling:
+                    return self.send(400, {"error": f"cannot delete annotations still referenced by patterns: {dangling[:5]}"})
                 write("annotations", {"schema_version": SCHEMA_VERSION,
                                       "annotations": [a.model_dump(exclude_none=True) for a in parsed]})
             elif p == "/api/patterns":
@@ -175,6 +210,17 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 names = [m.name for m in parsed]
                 if len(set(names)) != len(names):
                     return self.send(400, {"error": "duplicate failure mode names"})
+                ann = read("annotations")
+                if not isinstance(ann, dict) or not isinstance(ann.get("annotations"), list):
+                    raise ValueError("annotations.json is malformed")
+                known_ann_ids = {a["id"] for a in ann["annotations"] if isinstance(a, dict) and isinstance(a.get("id"), str)}
+                for m in parsed:
+                    missing_ann = sorted(set(m.annotation_ids) - known_ann_ids)
+                    if missing_ann:
+                        return self.send(400, {"error": f"failure mode {m.name!r} references missing annotation IDs: {missing_ann[:5]}"})
+                    unknown_checked = sorted(set(m.checked) - set(trajs))
+                    if unknown_checked:
+                        return self.send(400, {"error": f"failure mode {m.name!r} checks unknown trajectories: {unknown_checked[:5]}"})
                 write("patterns", {"schema_version": SCHEMA_VERSION,
                                    "patterns": [m.model_dump(exclude_none=True) for m in parsed]})
             elif p == "/api/delete-note":
@@ -203,10 +249,18 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
             elif p == "/api/suggestions":
                 if not isinstance(body, list) or not all(_valid_suggestion(s) for s in body):
                     return self.send(400, {"error": "suggestions must be a list of valid suggestion objects"})
-                cur = {s["id"]: s for s in read("suggestions")}
+                existing = read("suggestions")
+                if not isinstance(existing, list):
+                    raise ValueError("suggestions.json must contain a list")
+                cur = {s["id"]: s for s in existing}
                 for s in body:
                     cur[s["id"]] = {**cur.get(s["id"], {}), **s}
-                write("suggestions", list(cur.values()))
+                merged = list(cur.values())
+                if len(merged) > MAX_SUGGESTIONS:
+                    return self.send(413, {"error": "suggestions count exceeds limit"})
+                if len(json.dumps(merged, ensure_ascii=False, allow_nan=False).encode("utf-8")) > MAX_SUGGESTIONS_BYTES:
+                    return self.send(413, {"error": "suggestions payload exceeds size limit"})
+                write("suggestions", merged)
             elif p == "/api/label":
                 if not isinstance(body, dict):
                     return self.send(400, {"error": "label payload must be an object"})
@@ -259,8 +313,12 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                     pat["annotation_ids"].append(aid)
                 checked = set(pat.get("checked", []))
                 pat["checked"] = sorted(checked - {tid} if clear else checked | {tid})
-                write("annotations", ann)
-                write("patterns", pats)
+                if new_ann is None:
+                    write("patterns", pats)
+                    write("annotations", ann)
+                else:
+                    write("annotations", ann)
+                    write("patterns", pats)
                 if sugg_id:
                     sug = read("suggestions")
                     for x in sug:
@@ -292,6 +350,8 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
             self.send(200, {"ok": True})
 
     class ReviewServer(ThreadingHTTPServer):
+        daemon_threads = True
+
         def __init__(self, server_address, RequestHandlerClass, dir_fd: int):
             self._data_fd: int | None = dir_fd
             super().__init__(server_address, RequestHandlerClass)

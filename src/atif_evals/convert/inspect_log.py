@@ -7,13 +7,13 @@ from pathlib import Path
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from harbor.models.trajectories import Trajectory
-from inspect_ai.log import read_eval_log
 
+from .. import atif
 from .chat import Msg, build, text
 
 
 def convert(src: Path) -> list[Trajectory]:
-    log = read_eval_log(str(src))
+    log = atif.read_local_eval_log(src)
     out = []
     for s in log.samples or []:
         msgs = [Msg(role=m.role, content=text(m.content), tool_call_id=getattr(m, "tool_call_id", None),

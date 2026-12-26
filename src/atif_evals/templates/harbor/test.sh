@@ -9,4 +9,10 @@ if [ ! -s "$TRAJ" ]; then echo '{"no_trajectory": 1, "any_failure": 1}' > "$OUT/
 uvx --from "git+https://github.com/dramdass/atif-evals@v{version}" --with inspect-ai \
   inspect eval /tests/eval/task.py -T trajectories="$TRAJ" {grader_flag} --model mockllm/model \
   --log-dir "$OUT/logs" --display none
-uvx --from "git+https://github.com/dramdass/atif-evals@v{version}" atif-evals reward "$OUT"/logs/*.eval > "$OUT/reward.json"
+shopt -s nullglob
+evals=("$OUT"/logs/*.eval)
+if [ "${#evals[@]}" -ne 1 ]; then
+  echo "expected exactly one .eval log in $OUT/logs, found ${#evals[@]}" >&2
+  exit 1
+fi
+uvx --from "git+https://github.com/dramdass/atif-evals@v{version}" atif-evals reward "${evals[0]}" > "$OUT/reward.json"

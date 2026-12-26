@@ -176,8 +176,12 @@ function hull(P){P=P.slice().sort((a,b)=>a[0]-b[0]||a[1]-b[1]);if(P.length<3)ret
   for(const p of P){while(lo.length>=2&&cr(lo.at(-2),lo.at(-1),p)<=0)lo.pop();lo.push(p)}for(const p of P.slice().reverse()){while(up.length>=2&&cr(up.at(-2),up.at(-1),p)<=0)up.pop();up.push(p)}
   return lo.slice(0,-1).concat(up.slice(0,-1))}
 function renderMap(){const G=Array.isArray(S.graph)?S.graph.filter(g=>g&&typeof g.id==="string"&&Number.isFinite(g.x)&&Number.isFinite(g.y)&&Number.isSafeInteger(g.cluster)&&g.cluster>=0):[];if(!G.length){$('#map').innerHTML='<p class="empty">No map yet. The error-discovery skill writes graph.json ({id, x, y, cluster}) after clustering.</p>';return}
-  const W=Math.min(1000,innerWidth-40),H=Math.min(680,innerHeight-120),pad=30,xs=G.map(g=>g.x),ys=G.map(g=>g.y),[x0,x1,y0,y1]=[Math.min(...xs),Math.max(...xs),Math.min(...ys),Math.max(...ys)];
-  const sx=x=>pad+(x-x0)/(x1-x0||1)*(W-2*pad),sy=y=>H-pad-(y-y0)/(y1-y0||1)*(H-2*pad),inS=new Map(S.samples.map((r,i)=>[r.id,i])),ann=new Set(notes().map(a=>a.trajectory_id));
+  const pad=30,W=Math.max(2*pad+1,Math.min(1000,innerWidth-40)),H=Math.max(2*pad+1,Math.min(680,innerHeight-120));
+  let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+  for(const g of G){if(g.x<x0)x0=g.x;if(g.x>x1)x1=g.x;if(g.y<y0)y0=g.y;if(g.y>y1)y1=g.y}
+  const clamp=(v,lo,hi)=>Number.isFinite(v)?Math.min(hi,Math.max(lo,v)):(lo+hi)/2;
+  const scale=(v,a,b)=>Number.isFinite(b-a)?(v-a)/(b-a||1):(v/2-a/2)/((b/2-a/2)||1);
+  const sx=x=>clamp(pad+scale(x,x0,x1)*(W-2*pad),pad,W-pad),sy=y=>clamp(H-pad-scale(y,y0,y1)*(H-2*pad),pad,H-pad),inS=new Map(S.samples.map((r,i)=>[r.id,i])),ann=new Set(notes().map(a=>a.trajectory_id));
   let s=`<svg width="${W}" height="${H}">`;
   for(const c of new Set(G.map(g=>g.cluster))){const h=hull(G.filter(g=>g.cluster===c).map(g=>[sx(g.x),sy(g.y)]));if(h.length>=3)s+=`<polygon points="${h.map(p=>p.join(',')).join(' ')}" fill="${CL[c%10]}" fill-opacity=".12" stroke="${CL[c%10]}" stroke-opacity=".5" stroke-width="14" stroke-linejoin="round"/>`}
   for(const g of G){const samp=inS.has(g.id),r=samp?8:4.5;s+=`<circle class="pt" data-id="${esc(g.id)}" cx="${sx(g.x)}" cy="${sy(g.y)}" r="${r}" fill="${ann.has(g.id)?'#f97316':CL[g.cluster%10]}" ${samp?'stroke="#1c1917" stroke-width="2"':'stroke="#fff"'} style="cursor:${samp?'pointer':'default'}"/>`}
@@ -210,7 +214,8 @@ function renderQuick(){const q=quickQ(),s=q[0],el=$('#quick'),all=S.sugg.filter(
    ${why?`<details id="qr"><summary style="color:var(--muted)">Judge's reasoning <kbd>r</kbd> (verdict hidden; use it when the message alone can't answer)</summary><p>${esc(why)}</p></details>`:''}`;
   $('#qy').onclick=()=>quick(true);$('#qn').onclick=()=>quick(false);$('#qs').onclick=()=>quick(null);$('#qu').onclick=undo;
   $('#qo').onclick=()=>{const i=S.samples.findIndex(r=>r.id===s.trajectory_id);if(i>=0){S.cur=i;show('content')}}}
-async function quick(ans){const s=quickQ()[0];if(!s)return;
+let quickBusy=false;
+async function quick(ans){if(quickBusy)return;const s=quickQ()[0];if(!s)return;quickBusy=true;
   try{
     const r=ans===null
       ?await post('/api/suggestions',[{id:s.id,status:'skipped'}])
@@ -218,15 +223,17 @@ async function quick(ans){const s=quickQ()[0];if(!s)return;
     if(!r.ok)throw Error('quick failed');
     s.status=ans===null?'skipped':'labeled';
     S.done.push(s);S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');renderQuick();stat()}
-  catch{toast('Label not saved. Try again.')}}
-async function undo(){const s=S.done.at(-1);if(!s)return;
+  catch{toast('Label not saved. Try again.')}
+  finally{quickBusy=false}}
+async function undo(){if(quickBusy)return;const s=S.done.at(-1);if(!s)return;quickBusy=true;
   try{
     const r=s.status==='skipped'
       ?await post('/api/suggestions',[{id:s.id,status:'pending'}])
       :await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,clear:true,suggestion_id:s.id});
     if(!r.ok)throw Error('undo failed');
     S.done.pop();s.status='pending';S.sugg=[s,...S.sugg.filter(x=>x!==s)];S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');renderQuick();stat()}
-  catch{toast('Undo failed. Try again.')}}
+  catch{toast('Undo failed. Try again.')}
+  finally{quickBusy=false}}
 function render(){if(S.view==='quick')renderQuick();if(S.view==='content')renderRecord();if(S.view==='map')renderMap();if(S.view==='progress')renderProgress()}
 function show(v){S.view=v;document.querySelectorAll('.view').forEach(e=>e.classList.toggle('on',e.id==='v-'+v));document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.v===v));fillPick();render()}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>show(b.dataset.v));

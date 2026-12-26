@@ -11,7 +11,10 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from harbor.models.trajectories import Trajectory
 
+from .. import atif
 from .chat import Msg, build
+
+MAX_SESSION_BYTES = atif.MAX_SESSION_BYTES
 
 _MSG = re.compile(r"llm\.(input|output)_messages\.(\d+)\.message\.(.+)")
 _CALL = re.compile(r"tool_calls\.(\d+)\.tool_call\.(.+)")
@@ -46,7 +49,7 @@ def _messages(at: dict, which: str) -> list[Msg]:
 
 
 def convert(src: Path) -> list[Trajectory]:
-    doc = json.loads(Path(src).read_text())
+    doc = atif.loads_strict_json(atif.read_regular_bytes(src, MAX_SESSION_BYTES))
     traces: dict[str, list[dict]] = defaultdict(list)
     for rs in doc.get("resourceSpans", []):
         for ss in rs.get("scopeSpans", []):

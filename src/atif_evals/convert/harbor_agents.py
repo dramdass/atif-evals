@@ -18,7 +18,7 @@ from .. import atif
 
 logging.getLogger("harbor").setLevel(logging.ERROR)
 # Raw agent session logs (diffs, tool outputs) routinely exceed normalized ATIF sizes.
-MAX_SESSION_BYTES = 200 * 1024 * 1024
+MAX_SESSION_BYTES = atif.MAX_SESSION_BYTES
 
 
 def _safe_session_component(sid: str) -> str:
@@ -34,7 +34,7 @@ def _session_id(src: Path, raw: bytes | None = None) -> str:
     data = raw if raw is not None else atif.read_regular_bytes(src, MAX_SESSION_BYTES)
     for line in data.decode("utf-8").splitlines():
         try:
-            e = json.loads(line)
+            e = atif.loads_strict_json(line)
         except json.JSONDecodeError:
             continue
         if not isinstance(e, dict):

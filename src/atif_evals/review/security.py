@@ -7,18 +7,13 @@ import re
 import json
 import os
 import secrets
+import stat
 import tempfile
 from pathlib import Path
 
+from .. import atif
 
-def _reject_nonfinite(value: str) -> None:
-    raise ValueError(f"nonfinite JSON constant: {value}")
-
-
-def loads_strict_json(raw: bytes | str):
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8")
-    return json.loads(raw, parse_constant=_reject_nonfinite)
+loads_strict_json = atif.loads_strict_json
 
 
 def open_private_dir(path: Path) -> int:
@@ -87,10 +82,16 @@ def local_request(handler, *, write=False) -> bool:
     return True
 
 
-def write_private_json(path: Path, obj, *, indent=1, dir_fd: int | None = None) -> None:
-    payload = (json.dumps(obj, indent=indent, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+def write_private_json(path: Path, obj, *, indent=1, sort_keys: bool = False, dir_fd: int | None = None) -> None:
+    payload = (json.dumps(obj, indent=indent, sort_keys=sort_keys, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
     if dir_fd is not None:
         fname = Path(path).name
+        try:
+            st = os.lstat(fname, dir_fd=dir_fd)
+            if stat.S_ISLNK(st.st_mode):
+                raise OSError("refusing to overwrite symlink")
+        except FileNotFoundError:
+            pass
         fd: int | None = None
         tmp_name: str | None = None
         for _ in range(16):

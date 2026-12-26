@@ -98,7 +98,7 @@ def _convert(sub):
     def run(a):
         prompt = a.prompt
         if prompt and prompt.startswith("@"):
-            prompt = Path(prompt[1:]).read_text()
+            prompt = atif.read_regular_bytes(Path(prompt[1:])).decode("utf-8")
         for f in convert(a.src, a.fmt, a.out, prompt=prompt, task_id=a.task_id):
             print(f)
         return 0
@@ -133,7 +133,7 @@ def _join_decision_receipts(sub):
         import json
         from .receipts import join, ReceiptError
         try:
-            print(json.dumps(join(a.traces,a.receipts,a.receipt_sha256),indent=2))
+            print(json.dumps(join(a.traces,a.receipts,a.receipt_sha256),indent=2,allow_nan=False))
         except (ReceiptError,OSError,ValueError):
             print("receipt join failed: invalid, duplicate, missing or mismatched input; no report produced",file=sys.stderr)
             return 1
@@ -237,13 +237,12 @@ def _reward(sub):
     def run(a):
         import json
 
-        from inspect_ai.log import read_eval_log
         rewards: dict[str, int] = {}
-        for s in read_eval_log(str(a.log)).samples or []:
+        for s in atif.read_local_eval_log(a.log).samples or []:
             for name, sc in (s.scores or {}).items():
                 rewards[name] = max(rewards.get(name, 0), 1 if sc.value == 1 else 0)
         rewards["any_failure"] = max(rewards.values(), default=0)
-        print(json.dumps(rewards, sort_keys=True))
+        print(json.dumps(rewards, sort_keys=True, allow_nan=False))
         return 0
     p.set_defaults(run=run)
 
@@ -342,7 +341,7 @@ def _classify_score(sub):
 
     def run(a):
         from .classification import ReviewBundle, score_bundle
-        print(json.dumps(score_bundle(ReviewBundle(a.bundle), a.split), indent=2))
+        print(json.dumps(score_bundle(ReviewBundle(a.bundle), a.split), indent=2, allow_nan=False))
         return 0
     p.set_defaults(run=run)
 

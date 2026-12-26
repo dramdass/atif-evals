@@ -43,7 +43,7 @@ def render(t: Trajectory) -> str:
         if s.reasoning_content:
             lines.append(f"  reasoning: {s.reasoning_content}")
         for c in s.tool_calls or []:
-            lines.append(f"  tool call {c.tool_call_id} {c.function_name}: {json.dumps(c.arguments, sort_keys=True, ensure_ascii=False)}")
+            lines.append(f"  tool call {c.tool_call_id} {c.function_name}: {json.dumps(c.arguments, sort_keys=True, ensure_ascii=False, allow_nan=False)}")
         for r in (s.observation.results if s.observation else []):
             lines.append(f"  result {r.source_call_id}: {_cut(atif.canonical(r.content))}")
     return "\n".join(lines)
@@ -130,7 +130,7 @@ def replay(base: Path, *, allowed_root: Path | None = None, allowed_paths: froze
 
 
 def file_hash(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    return hashlib.sha256(atif.read_regular_bytes(path)).hexdigest()[:16]
 
 
 def _load_check(path: Path):
@@ -184,9 +184,19 @@ def mode_scorer(
 
     @scorer(metrics=[mean()], name=mode)
     def _scorer():
-        check = _load_check(check_file) if kind == "check" else None
-        template = prompt_file.read_text() if kind == "judge" else None
-        digest = file_hash(impl_file)
+        if kind == "check":
+            if (base / "checks").is_symlink():
+                raise atif.AtifError(f"{base / 'checks'}: checks directory must not be a symlink")
+            digest = file_hash(check_file)
+            check = _load_check(check_file)
+            template = None
+        else:
+            if (base / "prompts").is_symlink():
+                raise atif.AtifError(f"{base / 'prompts'}: prompts directory must not be a symlink")
+            raw_prompt = atif.read_regular_bytes(prompt_file)
+            digest = hashlib.sha256(raw_prompt).hexdigest()[:16]
+            template = raw_prompt.decode("utf-8")
+            check = None
 
         async def score(state: TaskState, target: Target) -> Score:
             t = _trajectory(state, base, allowed_root=allowed_root, allowed_paths=allowed_paths)
@@ -205,7 +215,7 @@ def mode_scorer(
                                                    ChatMessageUser(content=REASK)])
                     v = _verdict_from_judge(again.completion)
                     v = Verdict(v.failed, f"{out.completion}\n{again.completion}")
-            labeled = json.loads(target.text or "{}").get(mode) if target.text else None
+            labeled = atif.loads_strict_json(target.text or "{}").get(mode) if target.text else None
             return Score(value=1 if v.failed else 0, explanation=v.explanation,
                          metadata={"mode": mode, "kind": kind, "hash": digest, "label": labeled,
                                    "step_id": v.step_id, "split": state.metadata.get("split")})
@@ -233,7 +243,8 @@ def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
                               metadata={"trajectory": str(f.resolve()), "trajectory_sha256": atif.trajectory_digest(t), "task_id": atif.task_id(t, f), "split": "unlabeled",
                                         "agent": agent, "reward": harbor.get("reward")}))
         return out
-    rows = [json.loads(l) for l in (base / "dataset.jsonl").read_text().splitlines() if l.strip()]
+    raw_ds = atif.read_regular_bytes(base / "dataset.jsonl").decode("utf-8")
+    rows = [atif.loads_strict_json(l) for l in raw_ds.splitlines() if l.strip()]
     if any(not r["metadata"].get("trajectory_sha256") for r in rows):
         raise atif.AtifError("trajectory digest missing; rebuild the benchmark")
     if len({r["id"] for r in rows}) != len(rows):
@@ -247,7 +258,7 @@ def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
 
 def make_task(base: Path, split: str = "dev", trajectories: str | None = None) -> Task:
     base = Path(base)
-    modes = json.loads((base / "modes.json").read_text())["modes"]
+    modes = atif.loads_strict_json(atif.read_regular_bytes(base / "modes.json"))["modes"]
     names = [m["name"] for m in modes]
     for name in names:
         labels.validate_mode_name(name)

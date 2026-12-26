@@ -10,6 +10,8 @@ os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from harbor.models.trajectories import Trajectory
 
+from .. import atif
+
 ROLES = {"system": "system", "developer": "system", "user": "user", "assistant": "agent"}
 
 
@@ -25,7 +27,7 @@ class Msg:
 def args(a: Any) -> dict:
     if isinstance(a, str):
         try:
-            a = json.loads(a)
+            a = atif.loads_strict_json(a)
         except json.JSONDecodeError:
             return {"input": a}
     return a if isinstance(a, dict) else {"input": a}

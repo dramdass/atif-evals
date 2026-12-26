@@ -1,13 +1,12 @@
 """Measure scorers against labels, and correct observed failure rates for scorer error."""
 from __future__ import annotations
 
-import json
-from dataclasses import asdict, dataclass
+import os
+from dataclasses import dataclass
 from pathlib import Path
 
-from inspect_ai.log import read_eval_log
-
-from . import __version__
+from . import __version__, atif
+from .review.security import write_private_json
 
 
 @dataclass
@@ -26,16 +25,20 @@ def _grader(log) -> str | None:
     return getattr(g, "model", None) if g is not None else None
 
 
-def _scores(log_path):
-    log = read_eval_log(str(log_path))
+def _scores_from_log(log):
     for s in log.samples or []:
         for name, sc in (s.scores or {}).items():
             yield log, name, sc
 
 
-def rates(log_path, split: str) -> dict[str, ModeRates]:
+def _scores(log_path):
+    log = atif.read_local_eval_log(log_path)
+    yield from _scores_from_log(log)
+
+
+def _rates_from_log(log, split: str) -> dict[str, ModeRates]:
     out: dict[str, ModeRates] = {}
-    for _, name, sc in _scores(log_path):
+    for _, name, sc in _scores_from_log(log):
         md = sc.metadata or {}
         if split != "all" and md.get("split") != split:
             continue
@@ -51,6 +54,10 @@ def rates(log_path, split: str) -> dict[str, ModeRates]:
     return out
 
 
+def rates(log_path, split: str) -> dict[str, ModeRates]:
+    return _rates_from_log(atif.read_local_eval_log(log_path), split)
+
+
 def corrected(observed: float, tpr: float | None, tnr: float | None) -> float | None:
     if tpr is None or tnr is None or tpr + tnr <= 1:
         return None
@@ -58,21 +65,35 @@ def corrected(observed: float, tpr: float | None, tnr: float | None) -> float | 
 
 
 def calibrate(log_path, base: Path, split: str) -> dict[str, ModeRates]:
-    r = rates(log_path, split)
+    log = atif.read_local_eval_log(log_path)
+    r = _rates_from_log(log, split)
     if split == "test" and not any(v.tp + v.fn + v.tn + v.fp for v in r.values()):
         raise ValueError(f"{log_path} has no labeled test samples; calibration.json left unchanged")
     if split == "test":
-        log = read_eval_log(str(log_path), header_only=True)
-        hashes = {name: (sc.metadata or {}).get("hash") for _, name, sc in _scores(log_path)}
-        (Path(base) / "calibration.json").write_text(json.dumps({
-            "atif_evals_version": __version__, "grader_model": _grader(log),
-            "modes": {m: {"tpr": v.tpr, "tnr": v.tnr, "n_pos": v.tp + v.fn, "n_neg": v.tn + v.fp, "hash": hashes.get(m)}
-                      for m, v in sorted(r.items())}}, indent=2, sort_keys=True) + "\n")
+        hashes = {name: (sc.metadata or {}).get("hash") for _, name, sc in _scores_from_log(log)}
+        base_fd = atif.open_dir_nofollow(Path(base))
+        try:
+            write_private_json(
+                Path("calibration.json"),
+                {
+                    "atif_evals_version": __version__,
+                    "grader_model": _grader(log),
+                    "modes": {
+                        m: {"tpr": v.tpr, "tnr": v.tnr, "n_pos": v.tp + v.fn, "n_neg": v.tn + v.fp, "hash": hashes.get(m)}
+                        for m, v in sorted(r.items())
+                    },
+                },
+                indent=2,
+                sort_keys=True,
+                dir_fd=base_fd,
+            )
+        finally:
+            os.close(base_fd)
     return r
 
 
 def unlabeled_rates(log_path, calibration: Path) -> dict[str, dict]:
-    cal = json.loads(Path(calibration).read_text())
+    cal = atif.loads_strict_json(atif.read_regular_bytes(calibration))
     flags: dict[str, list[int]] = {}
     hashes: dict[str, str] = {}
     grader = None
@@ -91,10 +112,11 @@ def unlabeled_rates(log_path, calibration: Path) -> dict[str, dict]:
 
 def calibration_for(cal: dict, mode: str, digest: str | None, grader: str | None) -> tuple[dict | None, str]:
     """The calibration entry for a mode if it applies to this run, else None and why not."""
-    c = cal["modes"].get(mode)
-    if c is None:
+    modes = cal.get("modes") if isinstance(cal, dict) else None
+    c = modes.get(mode) if isinstance(modes, dict) else None
+    if not isinstance(c, dict):
         return None, "not calibrated"
-    if c.get("hash") != digest:
+    if not isinstance(digest, str) or not digest or c.get("hash") != digest:
         return None, "check or prompt hash differs from calibration.json"
     if cal.get("grader_model") != grader:
         return None, f"grader {grader} differs from calibrated {cal.get('grader_model')}"

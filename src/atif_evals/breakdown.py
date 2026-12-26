@@ -5,16 +5,22 @@ Intervals come from a bootstrap that resamples tasks, since runs of one task are
 """
 from __future__ import annotations
 
-import json
+import math
 import random
 from collections import defaultdict
 from pathlib import Path
 
-from inspect_ai.log import read_eval_log
-
+from . import atif
 from .calibrate import _grader, calibration_for, corrected
 
 OUTCOME_MODE = "verifier-failed"
+
+
+def _finite_reward(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    n = float(value)
+    return n if math.isfinite(n) else None
 
 
 def _ci(flags_by_task: dict[str, list[int]], n_boot: int, seed: int) -> tuple[float, float]:
@@ -33,14 +39,20 @@ def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outc
               given: str | None = None, n_boot: int = 1000, seed: int = 0) -> list[dict]:
     """Rates per group and mode. outcome keeps only runs the verifier failed or passed; given keeps
     only runs where that mode was flagged, so rates read as "of the runs that did <given>"."""
-    log = read_eval_log(str(log_path))
-    cal = json.loads(Path(calibration).read_text()) if calibration and Path(calibration).exists() else None
+    log = atif.read_local_eval_log(log_path)
+    cal = None
+    if calibration is not None:
+        try:
+            cal = atif.loads_strict_json(atif.read_regular_bytes(calibration))
+        except atif.AtifError as exc:
+            if not isinstance(exc.__cause__, FileNotFoundError):
+                raise
     grader = _grader(log)
     flags: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     hashes: dict[str, str | None] = {}
     for s in log.samples or []:
         md = s.metadata or {}
-        reward = md.get("reward")
+        reward = _finite_reward(md.get("reward"))
         failed = None if reward is None else reward < 1
         if outcome != "all" and (failed is None or failed != (outcome == "failed")):
             continue

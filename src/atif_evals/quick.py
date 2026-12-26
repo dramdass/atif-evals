@@ -10,16 +10,14 @@ import os
 import random
 from pathlib import Path
 
-from inspect_ai.log import read_eval_log
-
-from . import atif, runtime
+from . import atif, labels, runtime
 from .review.security import loads_strict_json, open_private_dir, write_private_json
 
 QUOTE_CHARS = 1200
 
 
 def _samples(log):
-    return read_eval_log(str(log)).samples or []
+    return atif.read_local_eval_log(log).samples or []
 
 
 def _anchor(t, step_id=None):
@@ -38,17 +36,56 @@ def _anchor(t, step_id=None):
     return None
 
 
-def _resolve_sample_path(raw, eval_dir: Path | None) -> Path:
+def _resolve_sample_path(raw, eval_dir: Path | None, data_dir: Path | None = None) -> tuple[Path, Path]:
     if not isinstance(raw, str) or not raw or "\x00" in raw:
         raise atif.AtifError("invalid trajectory path in sample metadata")
+    if eval_dir is not None:
+        ev = Path(eval_dir)
+        if ev.is_symlink():
+            raise atif.AtifError("eval_dir must not be a symlink")
+        base = ev.resolve()
+        root = base.parent
+    elif data_dir is not None:
+        root = Path(data_dir).resolve().parent
+        base = root
+    else:
+        root = Path.cwd().resolve()
+        base = root
     p = Path(raw)
-    if not p.is_absolute():
-        if eval_dir is None:
-            base = Path.cwd().resolve()
-            return runtime._resolve_trajectory_path(raw, base, allowed_root=base)
-        base = Path(eval_dir).resolve()
-        return runtime._resolve_trajectory_path(raw, base, allowed_root=base.parent)
-    return p
+    if p.is_absolute():
+        if p.is_symlink():
+            raise atif.AtifError("trajectory path must not be a symlink")
+        anc = next((a for a in p.parents if a.resolve() == root), None)
+        if anc is None:
+            raise atif.AtifError("trajectory path escapes allowed directory")
+        rel_raw = p.relative_to(anc)
+        if not rel_raw.parts or ".." in rel_raw.parts:
+            raise atif.AtifError("trajectory path escapes allowed directory")
+        if not runtime._no_symlink_in_rel(anc, rel_raw):
+            raise atif.AtifError("trajectory path must not traverse symlinks")
+        resolved = p.resolve()
+        if not resolved.is_relative_to(root):
+            raise atif.AtifError("trajectory path escapes allowed directory")
+        if not runtime._no_symlink_in_rel(root, resolved.relative_to(root)):
+            raise atif.AtifError("trajectory path must not traverse symlinks")
+        return root, resolved
+    resolved = runtime._resolve_trajectory_path(raw, base, allowed_root=root)
+    return root, resolved
+
+
+def _load_contained(root: Path, resolved: Path):
+    rel = resolved.relative_to(root)
+    if not rel.parts or ".." in rel.parts:
+        raise atif.AtifError("trajectory path escapes allowed directory")
+    cur_fd = atif.open_dir_nofollow(root)
+    try:
+        for part in rel.parts[:-1]:
+            nxt_fd = atif.open_dir_nofollow(part, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = nxt_fd
+        return atif.load(Path(rel.name), dir_fd=cur_fd)
+    finally:
+        os.close(cur_fd)
 
 
 def _read_json_if_exists(name: str, dir_fd: int, default):
@@ -70,6 +107,8 @@ def suggest(
     eval_dir: Path | None = None,
 ) -> list[dict]:
     """Pick up to n runs per mode, half the scorer flagged and half it didn't, as pending suggestions."""
+    for mode in modes:
+        labels.validate_mode_name(mode)
     data_dir = Path(data_dir)
     dir_fd = open_private_dir(data_dir)
     try:
@@ -87,12 +126,13 @@ def suggest(
                 pick += rng.sample(rest, min(n - len(pick), len(rest)))
             for s in pick:
                 meta = s.metadata or {}
-                path = _resolve_sample_path(meta.get("trajectory"), eval_dir)
-                t = atif.load(path)
-                if "trajectory_sha256" in meta:
-                    digest = meta["trajectory_sha256"]
-                    if not isinstance(digest, str) or not digest or atif.trajectory_digest(t) != digest:
-                        raise atif.AtifError("trajectory content changed; rebuild the benchmark before suggesting")
+                root, path = _resolve_sample_path(meta.get("trajectory"), eval_dir, data_dir)
+                t = _load_contained(root, path)
+                digest = meta.get("trajectory_sha256")
+                if not isinstance(digest, str) or not digest:
+                    raise atif.AtifError("trajectory digest missing; rebuild the benchmark before suggesting")
+                if atif.trajectory_digest(t) != digest:
+                    raise atif.AtifError("trajectory content changed; rebuild the benchmark before suggesting")
                 sc = s.scores[mode]
                 anchor = _anchor(t, (sc.metadata or {}).get("step_id"))
                 if anchor is None:

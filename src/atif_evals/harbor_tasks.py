@@ -1,10 +1,11 @@
 """Write one Harbor task per task ID, verified by the calibrated scorers."""
 from __future__ import annotations
 
-import json
+import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -16,6 +17,82 @@ SAFE_PROVIDER = re.compile(r"[A-Z][A-Z0-9_]*")
 BUNDLE = ["task.py", "modes.json", "calibration.json", "checks", "prompts"]
 VERIFIER_IMAGE = "ghcr.io/astral-sh/uv:python3.12-bookworm"
 TEST_SH = Path(__file__).parent / "templates" / "harbor" / "test.sh"
+
+
+def _copy_regular_file_nofollow(src_name: str, src_dir_fd: int, dst_dir_fd: int, dst_name: str, *, limit: int = atif.MAX_BYTES) -> None:
+    if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK")):
+        raise atif.AtifError("secure local file copy requires POSIX no-follow opens")
+    src_fd: int | None = None
+    dst_fd: int | None = None
+    try:
+        src_fd = os.open(src_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src_dir_fd)
+        st = os.fstat(src_fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise atif.AtifError(f"{src_name}: refusing to copy non-regular file")
+        with os.fdopen(src_fd, "rb") as handle:
+            src_fd = None
+            data = handle.read(limit + 1)
+        if len(data) > limit:
+            raise atif.AtifError(f"{src_name}: input exceeds {limit} bytes")
+        mode = 0o755 if (st.st_mode & 0o111) else 0o644
+        dst_fd = os.open(dst_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=dst_dir_fd)
+        os.fchmod(dst_fd, mode)
+        with os.fdopen(dst_fd, "wb") as out_handle:
+            dst_fd = None
+            out_handle.write(data)
+    except atif.AtifError:
+        raise
+    except (OSError, NotImplementedError) as exc:
+        raise atif.AtifError(f"{src_name}: {exc}") from exc
+    finally:
+        if src_fd is not None:
+            os.close(src_fd)
+        if dst_fd is not None:
+            os.close(dst_fd)
+
+
+def _copy_tree_nofollow(src_fd: int, dst_dir: Path, *, skip_top: set[str] | None = None) -> None:
+    os.mkdir(dst_dir, 0o755)
+    dst_root_fd = atif.open_dir_nofollow(dst_dir)
+    visited: set[tuple[int, int]] = set()
+
+    def walk(cur_src_fd: int, cur_dst_fd: int, is_top: bool) -> None:
+        st_dir = os.fstat(cur_src_fd)
+        key = (st_dir.st_dev, st_dir.st_ino)
+        if key in visited:
+            raise atif.AtifError("directory cycle detected during Harbor copy")
+        visited.add(key)
+        with os.scandir(cur_src_fd) as entries:
+            names = sorted(e.name for e in entries)
+        for name in names:
+            if is_top and skip_top and name in skip_top:
+                continue
+            try:
+                st = os.lstat(name, dir_fd=cur_src_fd)
+            except OSError as exc:
+                raise atif.AtifError(f"{name}: {exc}") from exc
+            if stat.S_ISLNK(st.st_mode):
+                raise atif.AtifError(f"{name}: refusing to copy symlink")
+            if stat.S_ISDIR(st.st_mode):
+                child_src_fd = atif.open_dir_nofollow(name, dir_fd=cur_src_fd)
+                try:
+                    os.mkdir(name, 0o755, dir_fd=cur_dst_fd)
+                    child_dst_fd = atif.open_dir_nofollow(name, dir_fd=cur_dst_fd)
+                    try:
+                        walk(child_src_fd, child_dst_fd, False)
+                    finally:
+                        os.close(child_dst_fd)
+                finally:
+                    os.close(child_src_fd)
+            elif stat.S_ISREG(st.st_mode):
+                _copy_regular_file_nofollow(name, cur_src_fd, cur_dst_fd, name)
+            else:
+                raise atif.AtifError(f"{name}: refusing to copy non-regular file")
+
+    try:
+        walk(src_fd, dst_root_fd, True)
+    finally:
+        os.close(dst_root_fd)
 
 
 def _validate_grader(grader: str | None) -> str | None:
@@ -63,43 +140,90 @@ docker_image = "{VERIFIER_IMAGE}"
 
 def write_tasks(atif_dir: Path, eval_dir: Path, env: Path, out: Path) -> list[Path]:
     eval_dir, env, out = Path(eval_dir), Path(env), Path(out)
-    cal = eval_dir / "calibration.json"
-    grader = json.loads(cal.read_text()).get("grader_model") if cal.exists() else None
-    _validate_grader(grader)
-    first: dict[str, str] = {}
-    for p, t in sorted(atif.load_dir(atif_dir).values(), key=lambda pt: str(pt[0])):
-        atif.require_complete_capture(t)
-        tid = atif.task_id(t, p)
-        text = atif.first_user_text(t)
-        if not text:
-            print(f"skipping {p.name}: no user step to use as the task instruction", file=sys.stderr)
-            continue
-        first.setdefault(tid, text)
-    shared_skip = {x.name for x in env.iterdir() if x.is_dir() and x.name in first}
-    written = []
-    for tid, text in sorted(first.items()):
-        if not SAFE_ID.fullmatch(tid):
-            raise ValueError(f"task id {tid!r} can't be a directory name; use letters, digits, '.', '_' or '-'")
-        d = out / tid
-        if d.exists():
-            shutil.rmtree(d)
-        (d / "tests" / "eval").mkdir(parents=True)
-        (d / "instruction.md").write_text(text.rstrip() + "\n")
-        (d / "task.toml").write_text(_toml(tid, grader))
-        if (env / tid).is_dir():
-            shutil.copytree(env / tid, d / "environment")
-        else:  # the shared environment, minus other tasks' own environments
-            shutil.copytree(env, d / "environment",
-                            ignore=lambda dirpath, names: shared_skip & set(names) if Path(dirpath) == env else set())
-        for name in BUNDLE:
-            src = eval_dir / name
-            if src.is_dir():
-                shutil.copytree(src, d / "tests" / "eval" / name)
-            elif src.exists():
-                shutil.copy(src, d / "tests" / "eval" / name)
-        flag = f"--model-role grader={shlex.quote(grader)}" if grader else ""
-        sh = d / "tests" / "test.sh"
-        sh.write_text(TEST_SH.read_text().replace("{version}", __version__).replace("{grader_flag}", flag))
-        sh.chmod(0o755)
-        written.append(d)
-    return written
+    if out.is_symlink():
+        raise atif.AtifError(f"{out}: output directory must not be a symlink")
+    eval_fd = atif.open_dir_nofollow(eval_dir)
+    env_fd: int | None = None
+    try:
+        try:
+            cal_raw = atif.read_regular_bytes(Path("calibration.json"), dir_fd=eval_fd)
+            cal_doc = atif.loads_strict_json(cal_raw)
+            if not isinstance(cal_doc, dict):
+                raise ValueError("calibration.json must contain an object")
+            grader = cal_doc.get("grader_model")
+        except atif.AtifError as exc:
+            if not isinstance(exc.__cause__, FileNotFoundError):
+                raise
+            grader = None
+        _validate_grader(grader)
+        env_fd = atif.open_dir_nofollow(env)
+        first: dict[str, str] = {}
+        for p, t in sorted(atif.load_dir(atif_dir).values(), key=lambda pt: str(pt[0])):
+            atif.require_complete_capture(t)
+            tid = atif.task_id(t, p)
+            text = atif.first_user_text(t)
+            if not text:
+                print(f"skipping {p.name}: no user step to use as the task instruction", file=sys.stderr)
+                continue
+            first.setdefault(tid, text)
+        for tid in first:
+            if not SAFE_ID.fullmatch(tid):
+                raise ValueError(f"task id {tid!r} can't be a directory name; use letters, digits, '.', '_' or '-'")
+        shared_skip: set[str] = set()
+        with os.scandir(env_fd) as entries:
+            for entry in entries:
+                if entry.name in first:
+                    st = os.lstat(entry.name, dir_fd=env_fd)
+                    if stat.S_ISLNK(st.st_mode):
+                        raise atif.AtifError(f"{env / entry.name}: refusing to copy symlink")
+                    if stat.S_ISDIR(st.st_mode):
+                        shared_skip.add(entry.name)
+        written = []
+        for tid, text in sorted(first.items()):
+            d = out / tid
+            if d.is_symlink():
+                raise atif.AtifError(f"{d}: task directory must not be a symlink")
+            if d.exists():
+                shutil.rmtree(d)
+            (d / "tests" / "eval").mkdir(parents=True)
+            (d / "instruction.md").write_text(text.rstrip() + "\n", encoding="utf-8")
+            (d / "task.toml").write_text(_toml(tid, grader), encoding="utf-8")
+            if tid in shared_skip:
+                sub_env_fd = atif.open_dir_nofollow(tid, dir_fd=env_fd)
+                try:
+                    _copy_tree_nofollow(sub_env_fd, d / "environment")
+                finally:
+                    os.close(sub_env_fd)
+            else:  # the shared environment, minus other tasks' own environments
+                _copy_tree_nofollow(env_fd, d / "environment", skip_top=shared_skip)
+            dst_eval_fd = atif.open_dir_nofollow(d / "tests" / "eval")
+            try:
+                for name in BUNDLE:
+                    try:
+                        st = os.lstat(name, dir_fd=eval_fd)
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISLNK(st.st_mode):
+                        raise atif.AtifError(f"{eval_dir / name}: refusing to copy symlink")
+                    if stat.S_ISDIR(st.st_mode):
+                        sub_fd = atif.open_dir_nofollow(name, dir_fd=eval_fd)
+                        try:
+                            _copy_tree_nofollow(sub_fd, d / "tests" / "eval" / name)
+                        finally:
+                            os.close(sub_fd)
+                    elif stat.S_ISREG(st.st_mode):
+                        _copy_regular_file_nofollow(name, eval_fd, dst_eval_fd, name)
+                    else:
+                        raise atif.AtifError(f"{eval_dir / name}: refusing to copy non-regular file")
+            finally:
+                os.close(dst_eval_fd)
+            flag = f"--model-role grader={shlex.quote(grader)}" if grader else ""
+            sh = d / "tests" / "test.sh"
+            sh.write_text(TEST_SH.read_text(encoding="utf-8").replace("{version}", __version__).replace("{grader_flag}", flag), encoding="utf-8")
+            sh.chmod(0o755)
+            written.append(d)
+        return written
+    finally:
+        os.close(eval_fd)
+        if env_fd is not None:
+            os.close(env_fd)

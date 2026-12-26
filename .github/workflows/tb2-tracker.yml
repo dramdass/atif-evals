@@ -8,18 +8,20 @@ on:
 concurrency:
   group: tb2-tracker
   cancel-in-progress: false
-permissions:
-  contents: write
-  pull-requests: write
+permissions: {}
 jobs:
   measure:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.6"
           python-version: "3.13.13"
@@ -27,12 +29,44 @@ jobs:
       - run: uv run --no-sync python examples/tb2-audit/tracker.py --out examples/tb2-audit/results
         env:
           HF_HUB_DISABLE_IMPLICIT_TOKEN: "1"
+      - id: check
+        run: |
+          if [ -n "$(git status --porcelain examples/tb2-audit/results)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.check.outputs.changed == 'true'
+        with:
+          name: tb2-tracker-results
+          path: examples/tb2-audit/results
+          retention-days: 1
+          if-no-files-found: error
+  open-pr:
+    needs: measure
+    if: needs.measure.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tb2-tracker-results
+          path: examples/tb2-audit/results
       - name: Open a pull request if anything changed
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           if [ -z "$(git status --porcelain examples/tb2-audit/results)" ]; then echo "nothing new"; exit 0; fi
-          branch="tracker/${{ github.run_id }}-${{ github.run_attempt }}"
+          branch="tracker/${RUN_ID}-${RUN_ATTEMPT}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"

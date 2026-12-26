@@ -208,6 +208,191 @@ def _has_command_substitution(part: str) -> bool:
     return False
 
 
+def _has_process_substitution(part: str) -> bool:
+    """True if unquoted >( or <( appears in a shell segment."""
+    return bool(re.search(r"[<>]\(", _mask_quotes(part)))
+
+
+def _awk_read_only(args: list[str]) -> bool:
+    for x in args:
+        if x in {"-f", "-E", "-l"} or x.startswith(("-i", "--file", "--load", "--include")) or x == "inplace":
+            return False
+        if re.search(r"\bsystem\s*\(|\bgetline\b|>>|(?<!\|)\|(?!\|)|>", x):
+            return False
+    return True
+
+
+def _sed_expr_read_only(expr: str) -> bool:
+    i, n = 0, len(expr)
+    safe_cmds = set("pPdDnNqQ=lhHgGxz")
+    safe_s_flags = set("giImMp0123456789")
+    while i < n:
+        while i < n and expr[i] in " \t\r\n;{}!":
+            i += 1
+        if i >= n:
+            break
+        # Optional address(es): numbers, $, /, \c, comma, ~, +
+        while i < n:
+            if expr[i] in "0123456789$,+~ \t":
+                i += 1
+            elif expr[i] == "/":
+                i += 1
+                while i < n and expr[i] != "/":
+                    if expr[i] == "\\":
+                        i += 1
+                    i += 1
+                if i >= n:
+                    return False
+                i += 1
+            elif expr[i] == "\\" and i + 1 < n:
+                delim = expr[i + 1]
+                i += 2
+                while i < n and expr[i] != delim:
+                    if expr[i] == "\\":
+                        i += 1
+                    i += 1
+                if i >= n:
+                    return False
+                i += 1
+            else:
+                break
+        while i < n and expr[i] in " \t!":
+            i += 1
+        if i >= n:
+            break
+        cmd = expr[i]
+        if cmd in "{};":
+            i += 1
+            continue
+        if cmd in safe_cmds:
+            i += 1
+            if cmd in ("q", "Q"):
+                while i < n and expr[i] in " \t0123456789":
+                    i += 1
+            continue
+        if cmd in ("s", "y"):
+            i += 1
+            if i >= n:
+                return False
+            delim = expr[i]
+            i += 1
+            for _ in range(2):
+                while i < n and expr[i] != delim:
+                    if expr[i] == "\\":
+                        i += 1
+                    i += 1
+                if i >= n:
+                    return False
+                i += 1
+            if cmd == "s":
+                while i < n and expr[i] not in ";\n}":
+                    if expr[i] in " \t":
+                        i += 1
+                        continue
+                    if expr[i] not in safe_s_flags:
+                        return False
+                    i += 1
+            continue
+        return False
+    return True
+
+
+def _sed_read_only(args: list[str]) -> bool:
+    scripts: list[str] = []
+    i = 0
+    saw_expr_flag = False
+    end_opts = False
+    while i < len(args):
+        x = args[i]
+        if not end_opts and x == "--":
+            end_opts = True
+            i += 1
+            continue
+        if not end_opts and x.startswith("-") and len(x) > 1:
+            if x in {"-f", "--file"} or x.startswith(("-i", "--in-place", "--file=", "-f")):
+                return False
+            if x in {"-e", "--expression"}:
+                if i + 1 >= len(args):
+                    return False
+                scripts.append(args[i + 1])
+                saw_expr_flag = True
+                i += 2
+                continue
+            if x.startswith("--expression="):
+                scripts.append(x.split("=", 1)[1])
+                saw_expr_flag = True
+                i += 1
+                continue
+            if x.startswith("-e"):
+                scripts.append(x[2:])
+                saw_expr_flag = True
+                i += 1
+                continue
+            if not x.startswith("--") and any(ch in x[1:] for ch in ("i", "f")):
+                return False
+            i += 1
+            continue
+        if not saw_expr_flag and not scripts:
+            scripts.append(x)
+        i += 1
+    return bool(scripts) and all(_sed_expr_read_only(s) for s in scripts)
+
+
+def _git_read_only(args: list[str]) -> bool:
+    i = 0
+    # Strict allowlist for global git options before subcommand; reject -c / --config-env / --exec-path.
+    while i < len(args) and args[i].startswith("-"):
+        opt = args[i]
+        if opt in {"-C", "--git-dir", "--work-tree"}:
+            if i + 1 >= len(args):
+                return False
+            i += 2
+            continue
+        if opt in {"-P", "--no-pager", "--literal-pathspecs", "--no-optional-locks"} or opt.startswith(("--git-dir=", "--work-tree=")):
+            i += 1
+            continue
+        return False
+    if i >= len(args):
+        return False
+    sub, rest = args[i], args[i + 1:]
+    if sub not in GIT_READS:
+        return False
+    if any(x.startswith("--output") or x in {"--ext-diff", "--textconv"} for x in rest):
+        return False
+    if sub == "branch":
+        mutating_flags = {"-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy",
+                          "-u", "--set-upstream", "--unset-upstream", "-f", "--force",
+                          "--edit-description", "--create-reflog"}
+        has_list = any(x in {"-l", "--list"} for x in rest)
+        positional = 0
+        j = 0
+        while j < len(rest):
+            x = rest[j]
+            if x in mutating_flags or x.startswith(("--set-upstream-to", "--delete=", "--move=", "--copy=")):
+                return False
+            if x.startswith("-") and not x.startswith("--") and any(ch in x[1:] for ch in ("d", "D", "m", "M", "c", "C", "u", "f")):
+                return False
+            if x in {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format"}:
+                j += 2
+                continue
+            if not x.startswith("-"):
+                positional += 1
+            j += 1
+        if positional > 0 and not has_list:
+            return False
+    elif sub == "remote":
+        non_opts = [x for x in rest if not x.startswith("-")]
+        if non_opts and non_opts[0] != "get-url":
+            return False
+        if any(x not in {"-v", "--verbose", "--push", "--all"} for x in rest if x.startswith("-")):
+            return False
+    elif sub == "reflog":
+        non_opts = [x for x in rest if not x.startswith("-")]
+        if non_opts and non_opts[0] in {"expire", "delete", "drop"}:
+            return False
+    return True
+
+
 def _calls(t: Trajectory):
     """(step_id, call, output) for every tool call. A result linked by source_call_id goes to its call;
     a step's unlinked results (Terminus shows one screen per batch) go to the step's last call."""
@@ -252,7 +437,7 @@ def read_only(command: str) -> bool:
     """True only for recognized read/inspection commands in a simple shell list."""
     parts = _shell_parts(command)
     def reads(part):
-        if _has_command_substitution(part) or _file_redirect(part):
+        if _has_command_substitution(part) or _has_process_substitution(part) or _file_redirect(part):
             return False
         head, args = _command_head(part)
         name = PurePosixPath(head).name if head else ""
@@ -260,11 +445,12 @@ def read_only(command: str) -> bool:
             return False
         if name == "sort" and any(x == "-o" or x.startswith("--output") for x in args):
             return False
-        if name in EDITS_WITH_I:
-            return not any(x.startswith("-i") or x == "inplace" for x in args)
+        if name == "awk":
+            return _awk_read_only(args)
+        if name == "sed":
+            return _sed_read_only(args)
         if name == "git":
-            sub = next((x for x in args if not x.startswith("-") and "=" not in x), "")
-            return sub in GIT_READS and not any(x.startswith("--output") for x in args)
+            return _git_read_only(args)
         return name in READ_ONLY
     return bool(parts) and all(reads(p) for p in parts)
 
@@ -280,7 +466,13 @@ def inert(command: str) -> bool:
     if re.fullmatch(r"\s*(C-[a-z]\s*)*", command):
         return True
     parts = _shell_parts(command)
-    return bool(parts) and all(PurePosixPath(_command_head(p)[0]).name in INERT for p in parts)
+    return bool(parts) and all(
+        not _has_command_substitution(p)
+        and not _has_process_substitution(p)
+        and not _file_redirect(p)
+        and PurePosixPath(_command_head(p)[0]).name in INERT
+        for p in parts
+    )
 
 
 def runs_code(command: str) -> bool:

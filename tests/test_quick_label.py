@@ -46,8 +46,16 @@ class _Score:
 
 
 class _Sample:
-    def __init__(self, i, path, value):
-        self.id, self.metadata = i, {"trajectory": str(path)}
+    def __init__(self, i, path, value, sha256="auto"):
+        meta = {"trajectory": str(path)}
+        if sha256 == "auto":
+            from pathlib import Path
+            p = Path(path)
+            if p.is_file() and not p.is_symlink():
+                meta["trajectory_sha256"] = atif.trajectory_digest(atif.load(p))
+        elif sha256 is not None:
+            meta["trajectory_sha256"] = sha256
+        self.id, self.metadata = i, meta
         self.scores = {"grep": _Score(value, f"judge says {value}")}
 
 
