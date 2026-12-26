@@ -65,3 +65,31 @@ def test_validate_cli(basic, capsys):
     (basic / "bad.json").write_text('{"schema_version": "ATIF-v1.8"}')
     assert main(["validate", str(basic)]) == 1
     assert "bad.json" in capsys.readouterr().err
+
+
+def test_load_rejects_symlink_fifo_and_v2_gzip(tmp_path):
+    import os
+    p = write_traj(tmp_path, "real")
+    sym = tmp_path / "sym.json"
+    sym.symlink_to(p)
+    fifo = tmp_path / "pipe.json"
+    os.mkfifo(fifo)
+    gz = tmp_path / "run.atif.jsonl.gz"
+    gz.write_bytes(b"")
+    egz = tmp_path / "run.atif-e.jsonl.gz"
+    egz.write_bytes(b"")
+
+    for bad in (sym, fifo, gz, egz):
+        with pytest.raises(atif.AtifError):
+            atif.load(bad)
+
+    v2dir = tmp_path / "v2only"
+    v2dir.mkdir()
+    (v2dir / "only.atif.jsonl.gz").write_bytes(b"")
+    with pytest.raises(atif.AtifError, match="v2"):
+        atif.load_dir(v2dir)
+
+    symdir = tmp_path / "symdir"
+    symdir.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(atif.AtifError):
+        atif.load_dir(symdir)

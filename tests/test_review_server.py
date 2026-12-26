@@ -105,3 +105,96 @@ def test_app_content_security_policy_pins_only_bundled_script(srv):
     assert "frame-ancestors 'none'" in policy
     assert "connect-src 'self'" in policy
     assert b"localStorage" not in html
+    assert b"${esc(lbl)}" in html
+
+
+def test_review_dir_has_private_permissions(srv):
+    import stat
+    _, ddir = srv
+    assert stat.S_IMODE(ddir.stat().st_mode) == 0o700
+
+
+def test_label_endpoint_rejects_dunder_traversal(srv):
+    import urllib.error
+    base, _ = srv
+    for bad_field in ("__class__.__init__.__globals__", "model_dump.__globals__", "model_dump", "extra"):
+        with pytest.raises(urllib.error.HTTPError) as e:
+            post(base + "/api/label", {
+                "trajectory_id": "r1", "mode": "grep", "failed": True,
+                "step_id": 3, "field": bad_field, "quote": "a",
+            })
+        assert e.value.code == 400
+
+
+def test_write_requests_enforce_origin_and_fetch_metadata(srv):
+    import urllib.error
+    base, _ = srv
+    port = int(base.rsplit(":", 1)[1])
+
+    def send(path, body, headers):
+        req = urllib.request.Request(
+            base + path,
+            data=json.dumps(body).encode(),
+            method="POST",
+            headers={"Content-Type": "application/json", **headers},
+        )
+        return urllib.request.urlopen(req)
+
+    # Same-origin loopback browser write succeeds
+    with send("/api/samples", ["r1"], {
+        "Origin": f"http://127.0.0.1:{port}",
+        "Sec-Fetch-Site": "same-origin",
+    }) as resp:
+        assert resp.status == 200
+
+    # Cross-origin Origin, null Origin, cross-host Origin, bad Sec-Fetch-Site, missing Origin with fetch metadata, bad Referer
+    bad_headers = [
+        {"Origin": "https://evil.example"},
+        {"Origin": "null"},
+        {"Origin": f"http://localhost:{port}"},
+        {"Sec-Fetch-Site": "cross-site"},
+        {"Sec-Fetch-Site": "same-site"},
+        {"Sec-Fetch-Site": "none"},
+        {"Sec-Fetch-Site": "same-origin"},
+        {"Sec-Fetch-Mode": "cors"},
+        {"Referer": "https://evil.example/page"},
+    ]
+    for hdrs in bad_headers:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            send("/api/samples", ["r1"], hdrs)
+        assert e.value.code == 403, hdrs
+
+    # Cross-site GET is also rejected
+    req = urllib.request.Request(base + "/api/samples", headers={"Sec-Fetch-Site": "cross-site"})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req)
+    assert e.value.code == 403
+
+
+def test_malformed_write_payloads_return_400(srv):
+    import urllib.error
+    base, _ = srv
+    cases = [
+        ("/api/samples", {"not": "a list"}),
+        ("/api/samples", [123]),
+        ("/api/patterns", {"schema_version": 1, "patterns": "not-a-list"}),
+        ("/api/patterns", {"schema_version": 1, "patterns": [{"name": "../evil"}]}),
+        ("/api/patterns", {"schema_version": 1, "patterns": [{"name": "a/b"}]}),
+        ("/api/patterns", {"schema_version": 1, "patterns": [{"name": "dup"}, {"name": "dup"}]}),
+        ("/api/annotations", {"schema_version": 1, "annotations": [123]}),
+        ("/api/annotations", {"schema_version": 1, "annotations": [note("x", "r1", field="__class__.__init__.__globals__")]}),
+        ("/api/suggestions", {"not": "a list"}),
+        ("/api/suggestions", [{"status": "pending"}]),
+        ("/api/suggestions", [{"id": 123}]),
+        ("/api/checked", {"trajectory_id": "r1"}),
+        ("/api/checked", {"trajectory_id": "r1", "mode": "grep", "checked": "yes"}),
+        ("/api/checked", {"trajectory_id": "r1", "mode": "../evil", "checked": True}),
+        ("/api/checked", {"trajectory_id": "missing", "mode": "grep", "checked": True}),
+        ("/api/label", ["not", "an", "object"]),
+        ("/api/label", {"trajectory_id": "r1", "mode": "grep", "failed": True, "step_id": True, "field": "message", "quote": "a"}),
+        ("/api/delete-note", ["not", "an", "object"]),
+    ]
+    for path, payload in cases:
+        with pytest.raises(urllib.error.HTTPError) as e:
+            post(base + path, payload)
+        assert e.value.code == 400, (path, payload)

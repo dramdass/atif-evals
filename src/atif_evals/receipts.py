@@ -14,6 +14,8 @@ import stat
 from pathlib import Path
 import re
 
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 from harbor.models.trajectories import Trajectory
 from pydantic import ValidationError
 

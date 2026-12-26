@@ -72,3 +72,62 @@ def test_reject_child_running_truncated_and_missing_id(tmp_path):
         path = tmp_path / "rejected.json"
         assert main(["project-v2-review", str(source), "--trajectory-id", ident, "--out", str(path)]) == 1
         assert not path.exists()
+
+
+def test_v2_read_source_rejects_symlink_fifo_and_oversized(tmp_path, monkeypatch):
+    from atif_evals import v2_review
+
+    real = tmp_path / "real.atif.jsonl"
+    real.write_bytes(b'{"a":1}\n')
+    sym = tmp_path / "link.atif.jsonl"
+    sym.symlink_to(real)
+    dangling = tmp_path / "dangling.atif.jsonl"
+    dangling.symlink_to(tmp_path / "missing.atif.jsonl")
+    fifo = tmp_path / "pipe.atif.jsonl"
+    os.mkfifo(fifo)
+
+    for bad in (sym, dangling, fifo, tmp_path):
+        with pytest.raises(atif.AtifError, match="regular local file"):
+            v2_review._read_source(bad)
+
+    monkeypatch.setattr(v2_review, "MAX_BYTES", 4)
+    with pytest.raises(atif.AtifError, match="exceeds"):
+        v2_review._read_source(real)
+
+
+def test_write_projection_private_mode_and_rejects_symlinks(tmp_path, monkeypatch):
+    import stat
+    from harbor.models.trajectories import Trajectory
+    from atif_evals import v2_review
+
+    sample = Trajectory.model_validate({
+        "schema_version": "ATIF-v1.8",
+        "trajectory_id": "v2-review-test",
+        "agent": {"name": "a", "version": "1"},
+        "extra": {"partial_capture": True, "capture_kind": "v2-review-projection"},
+        "steps": [{"step_id": 1, "source": "user", "message": "hi"}],
+    })
+    monkeypatch.setattr(v2_review, "project", lambda source, tid: sample)
+
+    out = tmp_path / "out.json"
+    v2_review.write_projection(tmp_path / "src.atif.jsonl", "t1", out)
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+    # Refuse overwrite
+    with pytest.raises(atif.AtifError, match="exclusively"):
+        v2_review.write_projection(tmp_path / "src.atif.jsonl", "t1", out)
+
+    # Refuse valid and dangling symlinks without clobbering target
+    target = tmp_path / "target.json"
+    target.write_text("keep")
+    sym = tmp_path / "sym.json"
+    sym.symlink_to(target)
+    with pytest.raises(atif.AtifError):
+        v2_review.write_projection(tmp_path / "src.atif.jsonl", "t1", sym)
+    assert target.read_text() == "keep"
+
+    dangling = tmp_path / "dangling.json"
+    dangling.symlink_to(tmp_path / "nonexistent.json")
+    with pytest.raises(atif.AtifError):
+        v2_review.write_projection(tmp_path / "src.atif.jsonl", "t1", dangling)
+    assert not (tmp_path / "nonexistent.json").exists()

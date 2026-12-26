@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen
 from datetime import date
 from pathlib import Path
 
-from atif_evals import atif
+from atif_evals import __version__, atif
 from atif_evals.breakdown import _ci
 from atif_evals.convert import iter_trajectories
 from atif_evals.convert.harbor_job import _trials
@@ -165,7 +165,7 @@ def _retry_delay(value: str | None, attempt: int) -> float:
 def _download_artifact(revision: str, path: str, dest: Path, size: int, gate: DownloadGate) -> None:
     """Stream one indexed public artifact at a pinned revision, without extra HEAD calls."""
     url = f"https://huggingface.co/datasets/{REPO}/resolve/{quote(revision, safe='')}/{quote(path, safe='/')}"
-    req = Request(url, headers={"User-Agent": "atif-evals-tracker/0.1.4", "Accept-Encoding": "identity"})
+    req = Request(url, headers={"User-Agent": f"atif-evals-tracker/{__version__}", "Accept-Encoding": "identity"})
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
     for attempt in range(4):

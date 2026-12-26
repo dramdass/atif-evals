@@ -110,3 +110,31 @@ def test_unresolved_positive_is_not_negative(tmp_path):
     assert len(unplaced) == 1
     assert m["r1"]["grep"] is None
     assert m["r2"]["grep"] is False
+
+
+@pytest.mark.parametrize("bad_field", [
+    "__class__.__init__.__globals__",
+    "model_dump.__globals__",
+    "model_dump",
+    "__dict__",
+    "_private",
+    "extra.secret",
+    "observation.__class__.__name__",
+])
+def test_dunder_and_non_step_fields_rejected(tmp_path, bad_field):
+    adir, ddir = setup_data(tmp_path, [note("a1", "r1", field=bad_field, quote="os")],
+                            [mode("grep", ["a1"], ["r1"])])
+    trajs = atif.load_dir(adir)
+    step = trajs["r1"][1].steps[2]
+    with pytest.raises(KeyError):
+        atif.field_text(step, bad_field)
+    with pytest.raises(KeyError):
+        atif._get(step, bad_field)
+    with pytest.raises(labels.LabelError):
+        labels.load_labels(ddir)
+    ls = labels.LabelSet(
+        annotations=[labels.Annotation(**note("a1", "r1", field=bad_field, quote="Looking for the recipe."))],
+        patterns=[labels.Pattern(**mode("grep", ["a1"], ["r1"]))],
+    )
+    placed, unplaced = labels.resolve(ls, trajs)
+    assert placed == [] and len(unplaced) == 1

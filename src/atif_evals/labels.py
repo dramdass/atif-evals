@@ -63,6 +63,9 @@ def load_labels(d: Path) -> LabelSet:
     except ValidationError as e:
         raise LabelError(f"{d}: {e}") from e
     ids = [a.id for a in ls.annotations]
+    for a in ls.annotations:
+        if not atif.is_valid_field(a.field):
+            raise LabelError(f"invalid annotation field {a.field!r}")
     names = [p.name for p in ls.patterns]
     try:
         for name in names:
@@ -82,6 +85,8 @@ def load_labels(d: Path) -> LabelSet:
 
 def _place(a: Annotation, t) -> Annotation | None:
     """Return the annotation with an anchor that resolves to its quote, or None."""
+    if not atif.is_valid_field(a.field):
+        return None
     by_id = {s.step_id: s for s in t.steps}
     step = by_id.get(a.step_id)
     if step is not None:

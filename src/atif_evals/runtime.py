@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 from harbor.models.trajectories import Trajectory
 from inspect_ai import Task
 from inspect_ai.dataset import MemoryDataset, Sample
@@ -47,8 +49,66 @@ def render(t: Trajectory) -> str:
     return "\n".join(lines)
 
 
-def _trajectory(state: TaskState, base: Path) -> Trajectory:
-    t = atif.load(base / state.metadata["trajectory"])
+def _no_symlink_in_rel(root: Path, rel: Path) -> bool:
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return False
+    return True
+
+
+def _resolve_trajectory_path(
+    raw,
+    base: Path,
+    *,
+    allowed_root: Path | None = None,
+    allowed_paths: frozenset[Path] | None = None,
+) -> Path:
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        raise atif.AtifError("invalid trajectory path in task metadata")
+    p = Path(raw)
+    if allowed_paths is not None:
+        if p.is_symlink():
+            raise atif.AtifError("trajectory path must not be a symlink")
+        resolved = p.resolve()
+        if resolved not in allowed_paths:
+            raise atif.AtifError("trajectory path outside allowed trajectory set")
+        return resolved
+    if p.is_absolute():
+        raise atif.AtifError("trajectory path must be relative to the benchmark directory")
+    base_resolved = Path(base).resolve()
+    root = base_resolved if allowed_root is None else Path(allowed_root).resolve()
+    candidate = base_resolved / p
+    if candidate.is_symlink():
+        raise atif.AtifError("trajectory path must not be a symlink")
+    cur = base_resolved
+    for part in p.parts:
+        cur = cur / part
+        if part != ".." and cur.is_symlink():
+            raise atif.AtifError("trajectory path must not traverse symlinks")
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise atif.AtifError("trajectory path escapes benchmark directory")
+    if not _no_symlink_in_rel(root, resolved.relative_to(root)):
+        raise atif.AtifError("trajectory path must not traverse symlinks")
+    return resolved
+
+
+def _trajectory(
+    state: TaskState,
+    base: Path,
+    *,
+    allowed_root: Path | None = None,
+    allowed_paths: frozenset[Path] | None = None,
+) -> Trajectory:
+    path = _resolve_trajectory_path(
+        state.metadata.get("trajectory"),
+        base,
+        allowed_root=allowed_root,
+        allowed_paths=allowed_paths,
+    )
+    t = atif.load(path)
     atif.require_complete_capture(t)
     digest = state.metadata.get("trajectory_sha256")
     if not digest:
@@ -59,10 +119,10 @@ def _trajectory(state: TaskState, base: Path) -> Trajectory:
 
 
 @solver
-def replay(base: Path):
+def replay(base: Path, *, allowed_root: Path | None = None, allowed_paths: frozenset[Path] | None = None):
     """Load the recorded trajectory. Never calls the agent's model."""
     async def solve(state, generate):
-        t = _trajectory(state, base)
+        t = _trajectory(state, base, allowed_root=allowed_root, allowed_paths=allowed_paths)
         last = next((s.message for s in reversed(t.steps) if s.source == "agent" and s.message), "")
         state.output = ModelOutput.from_content(model="replay", content=atif.canonical(last))
         return state
@@ -92,19 +152,32 @@ def _verdict_from_judge(text: str) -> Verdict:
     raise ValueError(f"judge answered neither PASS nor FAIL: {last[:80]!r}")
 
 
+_PROMPT_VAR = re.compile(r"\{(mode|description|final_message|trajectory)\}")
+
+
 def fill_prompt(template: str, mode: str, description: str, t) -> str:
-    """Fill a judge prompt. Only placeholders the template uses are computed: {trajectory} renders
-    the whole run, {final_message} is just the agent's last message."""
+    """Fill a judge prompt in one pass. Only placeholders the template uses are computed:
+    {trajectory} renders the whole run, {final_message} is just the agent's last message."""
     from . import toolcalls
-    out = template.replace("{mode}", mode).replace("{description}", description)
-    if "{final_message}" in out:
-        out = out.replace("{final_message}", toolcalls.final_message(t))
-    if "{trajectory}" in out:
-        out = out.replace("{trajectory}", render(t))
-    return out
+    cache: dict[str, str] = {"mode": mode, "description": description}
+
+    def repl(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in cache:
+            cache[key] = toolcalls.final_message(t) if key == "final_message" else render(t)
+        return cache[key]
+
+    return _PROMPT_VAR.sub(repl, template)
 
 
-def mode_scorer(mode: str, description: str, base: Path):
+def mode_scorer(
+    mode: str,
+    description: str,
+    base: Path,
+    *,
+    allowed_root: Path | None = None,
+    allowed_paths: frozenset[Path] | None = None,
+):
     labels.validate_mode_name(mode)
     check_file, prompt_file = base / "checks" / f"{mode}.py", base / "prompts" / f"{mode}.md"
     kind, impl_file = ("check", check_file) if check_file.exists() else ("judge", prompt_file)
@@ -116,7 +189,7 @@ def mode_scorer(mode: str, description: str, base: Path):
         digest = file_hash(impl_file)
 
         async def score(state: TaskState, target: Target) -> Score:
-            t = _trajectory(state, base)
+            t = _trajectory(state, base, allowed_root=allowed_root, allowed_paths=allowed_paths)
             if check:
                 v = check(t)
             else:
@@ -165,6 +238,9 @@ def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
         raise atif.AtifError("trajectory digest missing; rebuild the benchmark")
     if len({r["id"] for r in rows}) != len(rows):
         raise atif.AtifError("duplicate trajectory id in generated dataset; rebuild the benchmark")
+    dataset_root = base.resolve().parent
+    for r in rows:
+        _resolve_trajectory_path(r["metadata"].get("trajectory"), base, allowed_root=dataset_root)
     return [Sample(id=r["id"], input=r["input"] or "(no user message)", target=r["target"], metadata=r["metadata"])
             for r in rows if split == "all" or r["metadata"]["split"] == split]
 
@@ -178,6 +254,15 @@ def make_task(base: Path, split: str = "dev", trajectories: str | None = None) -
     if len(set(names)) != len(names):
         raise ValueError("duplicate mode name")
     samples = _samples(base, split, trajectories)
-    scorers = [mode_scorer(m["name"], m["description"], base) for m in modes
+    if trajectories is not None:
+        allowed_root = None
+        allowed_paths = frozenset(Path(s.metadata["trajectory"]).resolve() for s in samples)
+    else:
+        allowed_root = base.resolve().parent
+        allowed_paths = None
+    scorers = [mode_scorer(m["name"], m["description"], base, allowed_root=allowed_root, allowed_paths=allowed_paths)
+               for m in modes
                if (base / "checks" / f"{m['name']}.py").exists() or (base / "prompts" / f"{m['name']}.md").exists()]
-    return Task(dataset=MemoryDataset(samples), solver=replay(base), scorer=scorers)
+    return Task(dataset=MemoryDataset(samples),
+                solver=replay(base, allowed_root=allowed_root, allowed_paths=allowed_paths),
+                scorer=scorers)

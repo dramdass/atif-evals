@@ -76,3 +76,28 @@ def test_classification_http_rejects_nonlocal_host(tmp_path):
         assert e.value.code==403
     finally:
         server.shutdown();server.server_close();thread.join(timeout=2)
+
+
+def test_classification_bundle_rejects_symlinks_and_fifo(tmp_path):
+    import os
+    b_dir = tmp_path / "bundle"
+    b_dir.mkdir()
+    make_bundle(b_dir)
+    # Symlinked labels file rejected
+    other = tmp_path / "other.json"
+    other.write_text((b_dir / "classification-labels.json").read_text())
+    (b_dir / "classification-labels.json").unlink()
+    (b_dir / "classification-labels.json").symlink_to(other)
+    with pytest.raises(ValueError):
+        ReviewBundle(b_dir)
+    (b_dir / "classification-labels.json").unlink()
+    os.mkfifo(b_dir / "classification-labels.json")
+    with pytest.raises(ValueError):
+        ReviewBundle(b_dir)
+    (b_dir / "classification-labels.json").unlink()
+    # FIFO trajectory rejected without blocking
+    p = b_dir / "atif" / "sample-0.json"
+    p.unlink()
+    os.mkfifo(p)
+    with pytest.raises(ValueError):
+        ReviewBundle(b_dir)

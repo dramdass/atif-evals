@@ -94,3 +94,40 @@ def test_verifier_runs_in_uv_image(tmp_path):
     [d] = harbor_tasks.write_tasks(adir, out, env, tmp_path / "harbor")
     cfg = tomllib.loads((d / "task.toml").read_text())
     assert cfg["verifier"]["environment"]["docker_image"].startswith("ghcr.io/astral-sh/uv:")
+
+
+def test_grader_model_valid_is_written_to_toml_and_script(tmp_path):
+    adir, out, env = built(tmp_path)
+    (out / "calibration.json").write_text(json.dumps({"grader_model": "anthropic/claude-sonnet-4-5:latest", "modes": {}}))
+    [d] = harbor_tasks.write_tasks(adir, out, env, tmp_path / "harbor")
+    cfg = tomllib.loads((d / "task.toml").read_text())
+    TaskConfig.model_validate(cfg)
+    assert cfg["verifier"]["env"] == {"ANTHROPIC_API_KEY": "${ANTHROPIC_API_KEY}"}
+    assert "--model-role grader=anthropic/claude-sonnet-4-5:latest" in (d / "tests" / "test.sh").read_text()
+
+
+def test_grader_model_rejects_shell_and_toml_injection(tmp_path):
+    import pytest
+    adir, out, env = built(tmp_path)
+    payloads = [
+        "openai/gpt-4o; id",
+        "openai/$(id)",
+        "openai/`id`",
+        "openai/gpt-4o && echo pwned",
+        "openai/gpt-4o\n[verifier]\ntimeout_sec = 1",
+        "openai]\n[evil/model",
+        "123bad/model",
+        "bad.prov/model",
+        "OPENAI/gpt-4o",
+        "openai/",
+        "/model",
+        "",
+        "openai/gpt-4o\n",
+    ]
+    for bad in payloads:
+        (out / "calibration.json").write_text(json.dumps({"grader_model": bad, "modes": {}}))
+        with pytest.raises(ValueError):
+            harbor_tasks.write_tasks(adir, out, env, tmp_path / "harbor-bad")
+        with pytest.raises(ValueError):
+            harbor_tasks._toml("valid-task", bad)
+    assert not (tmp_path / "harbor-bad").exists()

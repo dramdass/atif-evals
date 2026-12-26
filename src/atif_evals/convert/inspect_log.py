@@ -1,7 +1,10 @@
 """Inspect eval logs: one trajectory per sample (and epoch)."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from harbor.models.trajectories import Trajectory
 from inspect_ai.log import read_eval_log

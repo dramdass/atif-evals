@@ -6,11 +6,14 @@ code check ask "what did the agent run, and what did it change" without knowing 
 """
 from __future__ import annotations
 
+import os
 import re
 import shlex
 from pathlib import PurePosixPath
 from dataclasses import dataclass
 from typing import Iterator
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from harbor.models.trajectories import Trajectory
 

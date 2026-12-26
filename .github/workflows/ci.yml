@@ -48,5 +48,5 @@ jobs:
       - uses: errata-ai/vale-action@85f9f7f2c5f449ac0ae5b66662961bae3f77ca6a # v2
         with:
           version: "3.15.1"
-          files: '["README.md", "AGENTS.md", "docs/design.md", "harnesses/README.md", "examples/quickstart/README.md", "examples/tb2-audit/README.md", "docs/rfcs/atif-termination.md", "skills/atif-evals/SKILL.md"]'
+          files: '["README.md", "AGENTS.md", "docs/design.md", "docs/v2-review.md", "harnesses/README.md", "examples/quickstart/README.md", "examples/tb2-audit/README.md", "examples/inference-incident/README.md", "examples/decision-receipts/README.md", "docs/rfcs/atif-termination.md", "skills/atif-evals/SKILL.md"]'
           fail_on_error: true

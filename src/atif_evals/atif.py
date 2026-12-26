@@ -3,28 +3,62 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
 from harbor.models.trajectories import Step, Trajectory
 from pydantic import ValidationError
+
+MAX_BYTES = 64 * 1024 * 1024
+_V2_SUFFIXES = (".atif.jsonl", ".atif-e.jsonl", ".atif.jsonl.gz", ".atif-e.jsonl.gz")
 
 
 class AtifError(Exception):
     pass
 
 
-def load(path: Path) -> Trajectory:
+def read_regular_bytes(path: Path | str, limit: int = MAX_BYTES, *, dir_fd: int | None = None) -> bytes:
+    """Open once without following the final symlink or blocking on FIFOs, verify regular file, read bounded bytes."""
+    if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK")):
+        raise AtifError("secure local file input requires POSIX no-follow file opens")
+    fd: int | None = None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise AtifError(f"{path}: expected a regular local file")
+        with os.fdopen(fd, "rb") as handle:
+            fd = None
+            data = handle.read(limit + 1)
+    except AtifError:
+        raise
+    except (OSError, NotImplementedError) as exc:
+        raise AtifError(f"{path}: {exc}") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
+    if len(data) > limit:
+        raise AtifError(f"{path}: input exceeds {limit} bytes")
+    return data
+
+
+def load(path: Path, *, dir_fd: int | None = None) -> Trajectory:
     path = Path(path)
-    if path.name.endswith((".atif.jsonl", ".atif-e.jsonl")):
+    if path.name.endswith(_V2_SUFFIXES):
         raise AtifError("ATIF v2 is not supported by this release; provide a v1 trajectory.json snapshot")
     try:
-        data = json.loads(path.read_text())
+        raw = read_regular_bytes(path, MAX_BYTES, dir_fd=dir_fd)
+        data = json.loads(raw.decode("utf-8"))
         if isinstance(data, dict) and str(data.get("schema_version", "")).startswith("ATIF-v2"):
             raise AtifError("ATIF v2 is not supported by this release; provide a v1 snapshot")
         return Trajectory.model_validate(data)
-    except (OSError, json.JSONDecodeError, ValidationError) as e:
+    except AtifError:
+        raise
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValidationError) as e:
         raise AtifError(f"{path}: {e}") from e
 
 
@@ -69,19 +103,44 @@ def require_complete_capture(t: Trajectory) -> None:
 
 
 def load_dir(d: Path) -> dict[str, tuple[Path, Trajectory]]:
+    d = Path(d)
+    if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK") and hasattr(os, "O_DIRECTORY")):
+        raise AtifError("secure local directory input requires POSIX directory opens")
+    dir_fd: int | None = None
+    try:
+        dir_fd = os.open(d, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_DIRECTORY)
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise AtifError(f"{d}: {exc}") from exc
     out: dict[str, tuple[Path, Trajectory]] = {}
-    for p in sorted(Path(d).glob("*.atif.jsonl")):
-        if not p.with_name(p.name.removesuffix(".atif.jsonl") + ".json").exists():
-            raise AtifError("ATIF v2 snapshot without a v1 counterpart is not supported")
-    for p in sorted(Path(d).glob("*.atif-e.jsonl")):
-        if not p.with_name(p.name.removesuffix(".atif-e.jsonl") + ".json").exists():
-            raise AtifError("ATIF v2 event stream without a v1 snapshot is not supported")
-    for p in sorted(Path(d).glob("*.json")):
-        t = load(p)
-        i = traj_id(t, p)
-        if i in out:
-            raise AtifError(f"trajectory id {i!r} appears in both {out[i][0]} and {p}")
-        out[i] = (p, t)
+    try:
+        with os.scandir(dir_fd) as entries:
+            names = sorted(entry.name for entry in entries)
+        name_set = set(names)
+        for suffix, msg in (
+            (".atif.jsonl", "ATIF v2 snapshot without a v1 counterpart is not supported"),
+            (".atif.jsonl.gz", "ATIF v2 snapshot without a v1 counterpart is not supported"),
+            (".atif-e.jsonl", "ATIF v2 event stream without a v1 snapshot is not supported"),
+            (".atif-e.jsonl.gz", "ATIF v2 event stream without a v1 snapshot is not supported"),
+        ):
+            for name in names:
+                if name.endswith(suffix) and (name.removesuffix(suffix) + ".json") not in name_set:
+                    raise AtifError(msg)
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            p = d / name
+            try:
+                t = load(Path(name), dir_fd=dir_fd)
+            except AtifError as exc:
+                raise AtifError(f"{p}: {exc}") from exc
+            i = traj_id(t, p)
+            if i in out:
+                raise AtifError(f"trajectory id {i!r} appears in both {out[i][0]} and {p}")
+            out[i] = (p, t)
+    finally:
+        os.close(dir_fd)
     return out
 
 
@@ -113,17 +172,38 @@ def canonical(v: Any) -> str:
     return v.replace("\r\n", "\n").replace("\r", "\n").replace("\x00", "")
 
 
-_PART = re.compile(r"([A-Za-z_]+)(?:\[(\d+)\])?")
+_PART = re.compile(r"([A-Za-z][A-Za-z0-9_]*)(?:\[(\d+)\])?")
+_STEP_FIELD = re.compile(
+    r"message|reasoning_content|tool_calls\[(\d+)\]\.(function_name|arguments)|observation\.results\[(\d+)\]\.content"
+)
+
+
+def is_valid_field(field: Any) -> bool:
+    return isinstance(field, str) and _STEP_FIELD.fullmatch(field) is not None
 
 
 def _get(obj: Any, field: str) -> Any:
+    if not isinstance(field, str) or not field:
+        raise KeyError(field)
+    if isinstance(obj, Step) and not is_valid_field(field):
+        raise KeyError(field)
     for part in field.split("."):
         m = _PART.fullmatch(part)
         if not m:
             raise KeyError(field)
         name, idx = m.group(1), m.group(2)
-        obj = obj.get(name) if isinstance(obj, dict) else getattr(obj, name)
+        if name.startswith("_"):
+            raise KeyError(field)
+        if isinstance(obj, dict):
+            obj = obj.get(name)
+        else:
+            fields = getattr(type(obj), "model_fields", None)
+            if not isinstance(fields, dict) or name not in fields:
+                raise KeyError(field)
+            obj = getattr(obj, name)
         if idx is not None:
+            if not isinstance(obj, (list, tuple)):
+                raise KeyError(field)
             obj = obj[int(idx)]
         if obj is None:
             raise KeyError(field)
@@ -131,6 +211,8 @@ def _get(obj: Any, field: str) -> Any:
 
 
 def field_text(step: Step, field: str) -> str:
+    if not is_valid_field(field):
+        raise KeyError(field)
     return canonical(_get(step, field))
 
 

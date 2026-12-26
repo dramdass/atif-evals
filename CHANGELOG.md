@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10
+
+- Restrict ATIF field path resolution to allowlisted step fields and Pydantic model fields; reject dunder/private attribute traversal in labels and the review server.
+- Validate and shell-quote Harbor task grader model and provider strings before generating `task.toml` and `test.sh`.
+- Replace sequential judge prompt replacement with single-pass substitution and confine trajectory paths in `runtime.py`.
+- Use bounded `O_NOFOLLOW | O_NONBLOCK` regular-file reads across ATIF loading, classification, and v2 review projections; write v2 projections with mode `0600`.
+- Enforce Origin/Sec-Fetch-Site checks on review server writes, validate `/api/patterns` and `/api/*` payloads, escape labels in `app.html`, default `LITELLM_LOCAL_MODEL_COST_MAP=True`, harden `tb2-tracker.yml` credential handling, and fix space handling in `atif-capture.sh`.
+
 ## 0.1.9
 
 - Reject lossy decimal JSON tokens before receipt hashing: distinct values that underflow or round to the same float no longer share an accepted digest. Reject unpaired Unicode surrogate escapes; compatible canonical digests are unchanged.

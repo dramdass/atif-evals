@@ -270,7 +270,7 @@ wheels = [
 
 [[package]]
 name = "atif-evals"
-version = "0.1.9"
+version = "0.1.10"
 source = { editable = "." }
 dependencies = [
     { name = "harbor" },

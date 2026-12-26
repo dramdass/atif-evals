@@ -10,6 +10,7 @@ import json
 import os
 import random
 import re
+import stat
 import tempfile
 import threading
 from collections import Counter, defaultdict
@@ -28,8 +29,11 @@ APP = Path(__file__).parent / "review" / "classification.html"
 class ReviewBundle:
     def __init__(self, root: Path, seed: str = splits.SEED):
         self.root = Path(root).resolve()
-        manifest = json.loads((self.root / "manifest.json").read_text())
-        if set(manifest) != {"schema", "classifier", "classes", "samples"} or manifest["schema"] != "atif-classification/v1":
+        try:
+            manifest = json.loads(atif.read_regular_bytes(self.root / "manifest.json").decode("utf-8"))
+        except (atif.AtifError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("invalid classification manifest") from exc
+        if not isinstance(manifest, dict) or set(manifest) != {"schema", "classifier", "classes", "samples"} or manifest["schema"] != "atif-classification/v1":
             raise ValueError("invalid classification manifest")
         self.classifier = manifest["classifier"]
         self.classes = manifest["classes"]
@@ -40,34 +44,63 @@ class ReviewBundle:
         self.samples = {}
         self.traces = {}
         atif_dir = self.root / "atif"
-        if atif_dir.is_symlink() or not atif_dir.is_dir():
-            raise ValueError("review bundle requires a local ATIF directory")
-        for item in manifest["samples"]:
-            if set(item) != {"id", "group", "focus_step_id", "prediction", "resolution", "cohort"}:
-                raise ValueError("invalid review sample")
-            sid, group = item["id"], item["group"]
-            if not isinstance(sid, str) or not SAFE.fullmatch(sid) or sid in self.samples or not isinstance(group, str) or not SAFE.fullmatch(group):
-                raise ValueError("invalid or repeated sample identity")
-            if item["prediction"] not in self.classes or item["resolution"] not in RESOLUTIONS or item["cohort"] not in COHORTS:
-                raise ValueError("invalid prediction, resolution or cohort")
-            f = atif_dir / f"{sid}.json"
-            if f.is_symlink() or f.resolve().parent != (self.root / "atif").resolve():
-                raise ValueError("review trajectory must be local to the bundle")
-            t = atif.load(f)
-            if atif.traj_id(t, f) != sid or not any(s.step_id == item["focus_step_id"] and s.source == "user" for s in t.steps):
-                raise ValueError("focus must reference a user step in this trajectory")
-            self.samples[sid] = item
-            self.traces[sid] = t
+        if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK") and hasattr(os, "O_DIRECTORY")):
+            raise ValueError("review bundle requires POSIX no-follow opens")
+        atif_fd: int | None = None
+        try:
+            atif_fd = os.open(atif_dir, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_DIRECTORY)
+        except OSError as exc:
+            raise ValueError("review bundle requires a local ATIF directory") from exc
+        try:
+            for item in manifest["samples"]:
+                if not isinstance(item, dict) or set(item) != {"id", "group", "focus_step_id", "prediction", "resolution", "cohort"}:
+                    raise ValueError("invalid review sample")
+                sid, group = item["id"], item["group"]
+                if not isinstance(sid, str) or not SAFE.fullmatch(sid) or sid in self.samples or not isinstance(group, str) or not SAFE.fullmatch(group):
+                    raise ValueError("invalid or repeated sample identity")
+                if item["prediction"] not in self.classes or item["resolution"] not in RESOLUTIONS or item["cohort"] not in COHORTS:
+                    raise ValueError("invalid prediction, resolution or cohort")
+                fname = Path(f"{sid}.json")
+                try:
+                    t = atif.load(fname, dir_fd=atif_fd)
+                except atif.AtifError as exc:
+                    raise ValueError("review trajectory must be a regular local file in the bundle") from exc
+                if atif.traj_id(t, fname) != sid or not any(s.step_id == item["focus_step_id"] and s.source == "user" for s in t.steps):
+                    raise ValueError("focus must reference a user step in this trajectory")
+                self.samples[sid] = item
+                self.traces[sid] = t
+        finally:
+            os.close(atif_fd)
         split_of = splits.assign(sorted({r["group"] for r in self.samples.values()}), seed)
         self.splits = {sid: split_of[r["group"]] for sid, r in self.samples.items()}
         self.lock = threading.RLock()
         self.labels_path = self.root / "classification-labels.json"
         self.labels = {}
-        if self.labels_path.is_symlink():
-            raise ValueError("classification label file must not be a symlink")
-        if self.labels_path.exists():
-            doc = json.loads(self.labels_path.read_text())
-            if set(doc) != {"schema", "labels"} or doc["schema"] != "atif-classification-labels/v1":
+        labels_fd: int | None = None
+        try:
+            labels_fd = os.open(self.labels_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            labels_fd = None
+        except OSError as exc:
+            raise ValueError("classification label file must be a regular local file") from exc
+        if labels_fd is not None:
+            try:
+                if not stat.S_ISREG(os.fstat(labels_fd).st_mode):
+                    raise ValueError("classification label file must be a regular local file")
+                with os.fdopen(labels_fd, "rb") as handle:
+                    labels_fd = None
+                    raw_labels = handle.read(atif.MAX_BYTES + 1)
+                if len(raw_labels) > atif.MAX_BYTES:
+                    raise ValueError("classification label file exceeds size limit")
+                doc = json.loads(raw_labels.decode("utf-8"))
+            except ValueError:
+                raise
+            except (OSError, UnicodeDecodeError) as exc:
+                raise ValueError("invalid classification labels") from exc
+            finally:
+                if labels_fd is not None:
+                    os.close(labels_fd)
+            if not isinstance(doc, dict) or set(doc) != {"schema", "labels"} or doc["schema"] != "atif-classification-labels/v1":
                 raise ValueError("invalid classification labels")
             self.labels = doc["labels"]
             if not isinstance(self.labels, dict) or any(sid not in self.samples or label not in self.classes for sid, label in self.labels.items()):

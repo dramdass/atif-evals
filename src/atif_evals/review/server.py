@@ -15,8 +15,10 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from .. import atif
-from ..labels import SCHEMA_VERSION
+from ..labels import Annotation, Pattern, SCHEMA_VERSION, validate_mode_name
 from .security import local_request, review_headers, write_private_json
 
 APP = Path(__file__).parent / "app.html"
@@ -34,7 +36,10 @@ def _sample(tid: str, path: Path, t) -> dict:
 
 def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHTTPServer:
     data_dir = Path(data_dir)
+    if data_dir.is_symlink():
+        raise ValueError("review data directory must not be a symlink")
     data_dir.mkdir(parents=True,mode=0o700,exist_ok=True)
+    data_dir.chmod(0o700)
     trajs = atif.load_dir(atif_dir)
     lock = threading.RLock()
     defaults = {"annotations": {"schema_version": SCHEMA_VERSION, "annotations": []},
@@ -100,17 +105,48 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
 
         def _update(self, p, body):
             if p == "/api/samples":
+                if not isinstance(body, list) or not all(isinstance(i, str) for i in body):
+                    return self.send(400, {"error": "samples must be a list of trajectory IDs"})
                 cur = read("samples") or []
                 write("samples", cur + [i for i in body if i in trajs and i not in cur])
-            elif p in ("/api/annotations", "/api/patterns"):
-                if not isinstance(body, dict) or body.get("schema_version") != SCHEMA_VERSION:
-                    return self.send(400, {"error": f"needs schema_version {SCHEMA_VERSION}"})
-                unknown = sorted({a.get("trajectory_id") for a in body.get("annotations", [])} - set(trajs))
+            elif p == "/api/annotations":
+                if (not isinstance(body, dict) or body.get("schema_version") != SCHEMA_VERSION
+                        or not isinstance(body.get("annotations"), list)
+                        or not set(body).issubset({"schema_version", "annotations"})):
+                    return self.send(400, {"error": f"needs schema_version {SCHEMA_VERSION} and annotations list"})
+                try:
+                    parsed = [Annotation.model_validate(a) for a in body["annotations"]]
+                except (ValidationError, TypeError):
+                    return self.send(400, {"error": "invalid annotation entry"})
+                ids = [a.id for a in parsed]
+                if len(set(ids)) != len(ids):
+                    return self.send(400, {"error": "duplicate annotation IDs"})
+                for a in parsed:
+                    if not atif.is_valid_field(a.field):
+                        return self.send(400, {"error": f"invalid annotation field {a.field!r}"})
+                unknown = sorted({a.trajectory_id for a in parsed} - set(trajs))
                 if unknown:
                     return self.send(400, {"error": f"notes for trajectories not in this directory: {unknown[:5]}"})
-                write(p.rsplit("/", 1)[1], body)
+                write("annotations", body)
+            elif p == "/api/patterns":
+                if (not isinstance(body, dict) or body.get("schema_version") != SCHEMA_VERSION
+                        or not isinstance(body.get("patterns"), list)
+                        or not set(body).issubset({"schema_version", "patterns"})):
+                    return self.send(400, {"error": f"needs schema_version {SCHEMA_VERSION} and patterns list"})
+                try:
+                    parsed = [Pattern.model_validate(m) for m in body["patterns"]]
+                    for m in parsed:
+                        validate_mode_name(m.name)
+                except (ValidationError, ValueError, TypeError) as exc:
+                    return self.send(400, {"error": f"invalid patterns payload: {exc}"})
+                names = [m.name for m in parsed]
+                if len(set(names)) != len(names):
+                    return self.send(400, {"error": "duplicate failure mode names"})
+                write("patterns", body)
             elif p == "/api/delete-note":
-                aid = body.get("id") if isinstance(body, dict) else None
+                if not isinstance(body, dict) or not isinstance(body.get("id"), str):
+                    return self.send(400, {"error": "unknown annotation"})
+                aid = body["id"]
                 ann, pats = read("annotations"), read("patterns")
                 note = next((a for a in ann["annotations"] if a["id"] == aid), None)
                 if note is None:
@@ -128,46 +164,88 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 write("patterns", pats)
                 write("annotations", ann)
             elif p == "/api/suggestions":
+                if (not isinstance(body, list)
+                        or not all(isinstance(s, dict) and isinstance(s.get("id"), str) and s["id"] for s in body)):
+                    return self.send(400, {"error": "suggestions must be a list of objects with string ids"})
                 cur = {s["id"]: s for s in read("suggestions")}
                 for s in body:
                     cur[s["id"]] = {**cur.get(s["id"], {}), **s}
                 write("suggestions", list(cur.values()))
             elif p == "/api/label":
+                if not isinstance(body, dict):
+                    return self.send(400, {"error": "label payload must be an object"})
                 tid, mode = body.get("trajectory_id"), body.get("mode")
-                if tid not in trajs:
+                if not isinstance(tid, str) or tid not in trajs:
                     return self.send(400, {"error": f"unknown trajectory {tid!r}"})
+                if not isinstance(mode, str):
+                    return self.send(400, {"error": f"unknown mode {mode!r}"})
+                try:
+                    validate_mode_name(mode)
+                except ValueError as exc:
+                    return self.send(400, {"error": str(exc)})
                 ann, pats = read("annotations"), read("patterns")
                 pat = next((m for m in pats["patterns"] if m["name"] == mode), None)
                 if pat is None:
                     return self.send(400, {"error": f"unknown mode {mode!r}"})
                 aid = f"quick-{mode}-{tid}"
+                clear = bool(body.get("clear"))
+                failed = bool(body.get("failed"))
+                new_ann = None
+                if not clear and failed:
+                    step_id = body.get("step_id")
+                    field = body.get("field")
+                    quote = body.get("quote")
+                    note_text = body.get("note", "")
+                    if (type(step_id) is not int or not isinstance(field, str)
+                            or not isinstance(quote, str) or not quote or not isinstance(note_text, str)):
+                        return self.send(400, {"error": "a yes needs the step_id, field and quote it rests on"})
+                    t = trajs[tid][1]
+                    step = next((s for s in t.steps if s.step_id == step_id), None)
+                    if step is None:
+                        return self.send(400, {"error": "a yes needs the step_id, field and quote it rests on"})
+                    try:
+                        text = atif.field_text(step, field)
+                    except (KeyError, IndexError):
+                        return self.send(400, {"error": "a yes needs the step_id, field and quote it rests on"})
+                    start = text.find(quote)
+                    if start < 0:
+                        return self.send(400, {"error": "a yes needs the step_id, field and quote it rests on"})
+                    new_ann = {"id": aid, "trajectory_id": tid, "step_id": step.step_id,
+                               "field": field, "start": start, "end": start + len(quote),
+                               "quote": quote, "note": note_text, "by": "human-quick"}
                 ann["annotations"] = [a for a in ann["annotations"] if a["id"] != aid]
                 pat["annotation_ids"] = [i for i in pat.get("annotation_ids", []) if i != aid]
-                if body.get("clear"):
-                    pass
-                elif body.get("failed"):
-                    t = trajs[tid][1]
-                    step = next((s for s in t.steps if s.step_id == body.get("step_id")), None)
-                    text = atif.field_text(step, body.get("field", "")) if step else ""
-                    start = text.find(body.get("quote") or "\0")
-                    if not body.get("quote") or start < 0:
-                        return self.send(400, {"error": "a yes needs the step_id, field and quote it rests on"})
-                    ann["annotations"].append({"id": aid, "trajectory_id": tid, "step_id": step.step_id,
-                                               "field": body["field"], "start": start, "end": start + len(body["quote"]),
-                                               "quote": body["quote"], "note": body.get("note", ""), "by": "human-quick"})
+                if new_ann is not None:
+                    ann["annotations"].append(new_ann)
                     pat["annotation_ids"].append(aid)
                 checked = set(pat.get("checked", []))
-                pat["checked"] = sorted(checked - {tid} if body.get("clear") else checked | {tid})
+                pat["checked"] = sorted(checked - {tid} if clear else checked | {tid})
                 write("annotations", ann)
                 write("patterns", pats)
-                if body.get("suggestion_id"):
-                    sug = read("suggestions")
-                    for x in sug:
-                        if x["id"] == body["suggestion_id"]:
-                            x["status"] = "pending" if body.get("clear") else "labeled"
-                    write("suggestions", sug)
+                sugg_id = body.get("suggestion_id")
+                if sugg_id is not None:
+                    if not isinstance(sugg_id, str):
+                        return self.send(400, {"error": "invalid suggestion_id"})
+                    if sugg_id:
+                        sug = read("suggestions")
+                        for x in sug:
+                            if x["id"] == sugg_id:
+                                x["status"] = "pending" if clear else "labeled"
+                        write("suggestions", sug)
             elif p == "/api/checked":
+                if (not isinstance(body, dict) or not isinstance(body.get("mode"), str)
+                        or not isinstance(body.get("trajectory_id"), str)
+                        or not isinstance(body.get("checked"), bool)):
+                    return self.send(400, {"error": "checked requires trajectory_id, mode and boolean checked"})
+                if body["trajectory_id"] not in trajs:
+                    return self.send(400, {"error": f"unknown trajectory {body['trajectory_id']!r}"})
+                try:
+                    validate_mode_name(body["mode"])
+                except ValueError as exc:
+                    return self.send(400, {"error": str(exc)})
                 doc = read("patterns")
+                if not any(m["name"] == body["mode"] for m in doc["patterns"]):
+                    return self.send(400, {"error": f"unknown mode {body['mode']!r}"})
                 for m in doc["patterns"]:
                     if m["name"] == body["mode"]:
                         checked = set(m.get("checked", []))

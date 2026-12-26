@@ -105,7 +105,7 @@ function renderRecord(){
       const sc=`<div class="scope" data-tid="${esc(r.id)}" data-step="${s.step_id}" data-field="${esc(f.field)}">${esc(f.text)}</div>`;
       const lbl=fieldLabel(f.field);
       const body=f.text.length>1500?`<details><summary>${esc(f.text.split('\n')[0].slice(0,120))} … (${f.text.length.toLocaleString()} chars)</summary>${sc}</details>`:sc;
-      h+=`<div class="f ${fieldClass(f.field)}">${lbl?`<div class="lbl">${lbl}</div>`:''}${body}</div>`}
+      h+=`<div class="f ${fieldClass(f.field)}">${lbl?`<div class="lbl">${esc(lbl)}</div>`:''}${body}</div>`}
     h+='</div>'}
   $('#doc').innerHTML=h;window.scrollTo(0,0);
   document.querySelectorAll('#checkedfor input').forEach(cb=>cb.onchange=async()=>{

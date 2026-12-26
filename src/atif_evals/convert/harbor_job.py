@@ -4,9 +4,12 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import sys
 from collections import Counter
 from pathlib import Path
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from harbor.models.trajectories import Trajectory
 from pydantic import ValidationError
@@ -56,7 +59,8 @@ def _agent(result: dict, t: Trajectory) -> str:
 def _trials(src: Path):
     """Trial directories under src: src itself, a job, or a tree of jobs."""
     found = set()
-    for name in ("trajectory.json", "trajectory.atif.jsonl", "trajectory.atif-e.jsonl"):
+    for name in ("trajectory.json", "trajectory.atif.jsonl", "trajectory.atif-e.jsonl",
+                 "trajectory.atif.jsonl.gz", "trajectory.atif-e.jsonl.gz"):
         for artifact in src.rglob(name):
             if artifact.parent.name == "agent":
                 found.add(artifact.parent.parent)
@@ -93,7 +97,10 @@ def convert(src: Path) -> list[Trajectory]:
     for trial in _trials(src):
         traj = trial / "agent" / "trajectory.json"
         if not traj.exists():
-            if (traj.parent / "trajectory.atif.jsonl").exists() or (traj.parent / "trajectory.atif-e.jsonl").exists():
+            if any((traj.parent / n).exists() for n in (
+                "trajectory.atif.jsonl", "trajectory.atif-e.jsonl",
+                "trajectory.atif.jsonl.gz", "trajectory.atif-e.jsonl.gz",
+            )):
                 print(f"skipping {trial.name}: ATIF v2-only capture is not supported; provide a v1 snapshot", file=sys.stderr)
             else:
                 print(f"skipping {trial.name}: no agent/trajectory.json", file=sys.stderr)

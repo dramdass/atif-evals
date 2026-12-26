@@ -6,14 +6,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
 from harbor.models.trajectories import Trajectory
 
-from .atif import AtifError
+from .atif import AtifError, read_regular_bytes
 
 SDK_VERSION = "2.0.0"
 MAX_BYTES = 64 * 1024 * 1024
+
+
+def _read_source(source: Path) -> bytes:
+    try:
+        return read_regular_bytes(Path(source), MAX_BYTES)
+    except AtifError as exc:
+        if "exceeds" in str(exc):
+            raise AtifError("v2 review input exceeds 64 MiB") from exc
+        raise AtifError("v2 review requires one regular local file") from exc
 
 
 def project(source: Path, trajectory_id: str) -> Trajectory:
@@ -29,13 +41,8 @@ def project(source: Path, trajectory_id: str) -> Trajectory:
     if sdk.__version__ != SDK_VERSION:
         raise AtifError("v2 review requires official SDK version 2.0.0")
     source = Path(source)
-    if source.is_symlink() or not source.is_file():
-        raise AtifError("v2 review requires one regular local file")
+    raw = _read_source(source)
     try:
-        with source.open("rb") as handle:
-            raw = handle.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            raise AtifError("v2 review input exceeds 64 MiB")
         findings = []
         doc = loads(raw, unknown="error", on_finding=findings.append)
         if not isinstance(doc, (AtifEventsDocument, AtifTrajectoriesDocument)):
@@ -88,9 +95,19 @@ def write_projection(source: Path, trajectory_id: str, output: Path) -> Path:
     output = Path(output)
     if output.suffix != ".json" or output.is_symlink():
         raise AtifError("v2 review output must be a new .json file")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd: int | None = None
     try:
-        with output.open("x", encoding="utf-8") as handle:
+        fd = os.open(output, flags, 0o600)
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = None
             handle.write(json.dumps(t.model_dump(mode="json", exclude_none=True), indent=2, ensure_ascii=False) + "\n")
     except OSError as exc:
         raise AtifError("v2 review output could not be created exclusively") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
     return output
