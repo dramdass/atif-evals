@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.8
+
+- Add a strict local partial-decision join using a separately trusted verifier receipt-file digest and versioned raw trace digest. Return aggregate outcomes only; never upgrade capture eligibility.
+- Reject duplicate, swapped, missing, malformed and mismatched receipts before reporting.
+- Keep explicit candidate-only projections out of full-run evaluation and observable-response counts, even if their partial flag is absent.
+- Add opt-in ATIF v2 review-only projection with pinned official SDK conformance fixtures. This is not v2 outcome evaluation.
+
 ## 0.1.7
 
 - Pin the tested Python and uv versions and CI action commits; install with the checked-in lock and run without implicit sync.

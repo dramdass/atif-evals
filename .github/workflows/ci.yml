@@ -22,6 +22,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/atif-empty-home"
           sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/.venv/bin/python" examples/inference-incident/replay.py --check
           sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/.venv/bin/python" -m atif_evals validate examples/inference-incident/atif
+      - name: Offline decision receipt join
+        run: |
+          sudo unshare --net -- env -i HOME="$RUNNER_TEMP/atif-empty-home" PATH=/usr/bin:/bin "$PWD/.venv/bin/python" -m atif_evals join-decision-receipts examples/decision-receipts/traces --receipts examples/decision-receipts/verifier-receipts.json --receipt-sha256 "$(cat examples/decision-receipts/expected-receipt-sha256.txt)" > "$RUNNER_TEMP/decision-report.json"
+          diff -u examples/decision-receipts/expected-report.json "$RUNNER_TEMP/decision-report.json"
       - name: Build source and wheel with independent build constraints
         run: uv build --build-constraints build-constraints.txt
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

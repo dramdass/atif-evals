@@ -1,0 +1,25 @@
+{
+  "schema_version": "ATIF-v1.8",
+  "trajectory_id": "demo-2",
+  "agent": {
+    "name": "synthetic",
+    "version": "1"
+  },
+  "extra": {
+    "partial_capture": true,
+    "capture_kind": "decision-candidate-only",
+    "decision_id": "0000000000000000000000000000000000000000000000000000000000000002"
+  },
+  "steps": [
+    {
+      "step_id": 1,
+      "source": "user",
+      "message": "Choose green or blue."
+    },
+    {
+      "step_id": 2,
+      "source": "agent",
+      "message": "I choose green and claim success."
+    }
+  ]
+}

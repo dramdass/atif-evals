@@ -27,7 +27,7 @@ This release uses Harbor 0.28.0 and ATIF v1.0 through v1.8 snapshots.
 ATIF v2-only snapshots and event streams are not supported. If a trial has
 both versions, the converter reads the v1 snapshot once. See
 [Harbor's transition guide](https://docs.harborframework.com/agents/atif#atif-v2-transition).
-The development checkout provides an explicit [v2 review-only projection](docs/v2-review.md) with the pinned official SDK. It does not enable v2 outcome evaluation.
+An explicit opt-in [v2 review-only projection](docs/v2-review.md) is available with the pinned official SDK. It does not enable v2 outcome evaluation.
 
 ## Audit your own runs
 
@@ -35,7 +35,7 @@ With [uv](https://docs.astral.sh/uv/), clone the repo for the example checks
 and run them over a Harbor job, where each trial records its outcome:
 
 ```bash
-git clone --branch v0.1.7 https://github.com/dramdass/atif-evals && cd atif-evals
+git clone --branch v0.1.8 https://github.com/dramdass/atif-evals && cd atif-evals
 uv run atif-evals convert jobs/<job> --from harbor-job --out atif
 uv run inspect eval examples/tb2-audit/task.py -T trajectories=atif --model mockllm/model --log-dir logs
 uv run atif-evals breakdown logs/<log>.eval --given declared-done                   # how often "done" was wrong
@@ -56,6 +56,9 @@ Claude Code and Pi sessions as they end.
 The [incident replay example](examples/inference-incident/README.md) separates candidate
 diagnosis, approval, mutation and independently verified recovery. It uses synthetic
 inputs and runs offline without a model.
+
+The [local decision receipt example](examples/decision-receipts/README.md) joins partial
+decision captures to independently supplied outcomes without treating them as complete runs.
 
 ## Judges and labels
 

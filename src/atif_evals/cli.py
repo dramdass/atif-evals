@@ -73,6 +73,24 @@ def _project_v2_review(sub):
     p.set_defaults(run=run)
 
 
+@command("join-decision-receipts")
+def _join_decision_receipts(sub):
+    p = sub.add_parser("join-decision-receipts", help="aggregate matched partial decision receipts, never grade full trajectories")
+    p.add_argument("traces", type=Path)
+    p.add_argument("--receipts", type=Path, required=True)
+    p.add_argument("--receipt-sha256", required=True, help="file digest obtained from the independent verifier")
+    def run(a):
+        import json
+        from .receipts import join, ReceiptError
+        try:
+            print(json.dumps(join(a.traces,a.receipts,a.receipt_sha256),indent=2))
+        except (ReceiptError,OSError,ValueError):
+            print("receipt join failed: invalid, duplicate, missing or mismatched input; no report produced",file=sys.stderr)
+            return 1
+        return 0
+    p.set_defaults(run=run)
+
+
 @command("check")
 def _check(sub):
     p = sub.add_parser("check", help="validate labels and count them per failure mode")

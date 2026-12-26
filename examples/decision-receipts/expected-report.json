@@ -1,0 +1,13 @@
+{
+  "schema": "atif-decision-receipt-aggregate/v1",
+  "capture": "partial-decision-only",
+  "candidate_decisions": 2,
+  "matched_outcome_receipts": 2,
+  "outcomes": {
+    "passed": 1,
+    "failed": 1
+  },
+  "full_trajectory_eligible": 0,
+  "binding": "integrity-only; verifier trust external",
+  "trace_digest_algorithm": "sha256-python-canonical-json-v1"
+}

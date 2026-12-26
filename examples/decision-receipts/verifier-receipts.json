@@ -1,0 +1,16 @@
+{
+  "schema": "atif-decision-receipts/v1",
+  "trace_digest_algorithm": "sha256-python-canonical-json-v1",
+  "outcomes": [
+    {
+      "decision_id": "0000000000000000000000000000000000000000000000000000000000000001",
+      "trace_sha256": "3cb4e466bbb88bf11978a842614b7d8bf4b6cf916b6c94c418574286cc9b0501",
+      "outcome": "failed"
+    },
+    {
+      "decision_id": "0000000000000000000000000000000000000000000000000000000000000002",
+      "trace_sha256": "2efd00944713fc22a9f98e95989cdcc59a9d235431480d259fe319108b9ffb64",
+      "outcome": "passed"
+    }
+  ]
+}
