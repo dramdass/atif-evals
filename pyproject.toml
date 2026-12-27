@@ -1,9 +1,9 @@
 [project]
 name = "atif-evals"
-version = "0.1.12"
+version = "0.2.0"
 description = "Get agent runs into ATIF, and turn them into calibrated evals and benchmarks."
 readme = "README.md"
-license = "MIT"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 dependencies = ["harbor==0.28.0", "inspect-ai>=0.3.297"]
 

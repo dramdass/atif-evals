@@ -199,6 +199,8 @@ def _calibrate(sub):
     p.add_argument("log", type=Path, help="Inspect eval log")
     p.add_argument("--split", required=True, choices=["train", "dev", "test", "all", "unlabeled"])
     p.add_argument("--eval-dir", type=Path, default=Path("evals/atif"), help="the build output")
+    p.add_argument("--power", action="store_true", help="show delta-method Rogan-Gladen label-budget power plan")
+    p.add_argument("--target-hw", type=float, default=0.06, help="target corrected 95% CI half-width (default: 0.06)")
     p.add_argument("--json", dest="as_json", action="store_true", help="emit machine-readable JSON")
 
     def run(a):
@@ -231,7 +233,7 @@ def _calibrate(sub):
         if a.as_json:
             print(json.dumps({m: asdict(v) for m, v in sorted(res.items())}, indent=2, sort_keys=True, allow_nan=False))
             return 0
-        calibrate.print_rates(res)
+        calibrate.print_rates(res, show_power=a.power, target_hw=a.target_hw)
         return 0
     p.set_defaults(run=run)
 
@@ -246,21 +248,40 @@ def _breakdown(sub):
                    help="only runs the verifier failed or passed")
     p.add_argument("--given", metavar="MODE", help="only runs where this mode was flagged")
     p.add_argument("--reliability", action="store_true", help="include pass@k, pass^k and task consistency summary")
+    p.add_argument("--coverage", action="store_true", help="include failure-mode coverage of verifier failures")
+    p.add_argument("--lift", action="store_true", help="include conditional lift P(verifier-failed | mode)")
     p.add_argument("--json", dest="as_json", action="store_true", help="emit machine-readable JSON")
 
     def run(a):
         import json
-        from .breakdown import breakdown, format_reliability, format_rows, reliability_by_group
+        from .breakdown import (
+            breakdown, coverage, format_coverage, format_lift,
+            format_reliability, format_rows, lift, reliability_by_group,
+        )
         rows = breakdown(a.log, a.eval_dir / "calibration.json", by=a.by, outcome=a.outcome, given=a.given)
         rel = reliability_by_group(a.log, by=a.by) if a.reliability else None
+        cov = coverage(a.log, by=a.by) if a.coverage else None
+        lft = lift(a.log, by=a.by) if a.lift else None
         if a.as_json:
-            payload = {"rows": rows, **({"reliability": rel} if rel is not None else {})}
+            payload = {"rows": rows}
+            if rel is not None:
+                payload["reliability"] = rel
+            if cov is not None:
+                payload["coverage"] = cov
+            if lft is not None:
+                payload["lift"] = lft
             print(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False))
             return 0
         print(format_rows(rows))
         if rel is not None:
             print()
             print(format_reliability(rel))
+        if cov is not None:
+            print()
+            print(format_coverage(cov))
+        if lft is not None:
+            print()
+            print(format_lift(lft))
         return 0
     p.set_defaults(run=run)
 
@@ -325,6 +346,138 @@ def _compare(sub):
     p.set_defaults(run=run)
 
 
+@command("distill")
+def _distill(sub):
+    p = sub.add_parser("distill", help="check whether deterministic code checks match an LLM judge on labeled runs")
+    p.add_argument("log_judge", type=Path, help="Inspect eval log scored by LLM judge")
+    p.add_argument("log_code", type=Path, help="Inspect eval log scored by candidate code check(s)")
+    p.add_argument("--split", choices=["train", "dev", "test", "all"], default="dev")
+    p.add_argument("--json", dest="as_json", action="store_true")
+
+    def run(a):
+        import json
+        from .compare import distill_check, format_distill
+        rows = distill_check(a.log_judge, a.log_code, split=a.split)
+        if a.as_json:
+            print(json.dumps(rows, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(format_distill(rows))
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("errors")
+def _errors(sub):
+    p = sub.add_parser("errors", help="list scorer FP/FN disagreements against human labels for fast triage")
+    p.add_argument("log", type=Path)
+    p.add_argument("--split", choices=["train", "dev", "test", "all"], default="dev")
+    p.add_argument("--mode", default=None)
+    p.add_argument("--json", dest="as_json", action="store_true")
+
+    def run(a):
+        import json
+        from .diagnostics import errors_triage, format_errors
+        rows = errors_triage(a.log, split=a.split, mode=a.mode)
+        if a.as_json:
+            print(json.dumps(rows, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(format_errors(rows))
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("drift")
+def _drift(sub):
+    p = sub.add_parser("drift", help="measure criteria drift (Cohen's kappa) or queue blind re-audit traces")
+    p.add_argument("dir", type=Path, help="directory of ATIF files")
+    p.add_argument("--labels", type=Path, default=Path("error_discovery_data"))
+    p.add_argument("--against", type=Path, default=None, help="second label directory for inter-annotator / re-audit drift")
+    p.add_argument("--queue-blind", action="store_true", help="queue a blind re-audit sample in suggestions.json")
+    p.add_argument("--fraction", type=float, default=0.15, help="fraction of checked runs per mode to re-audit blindly")
+    p.add_argument("--json", dest="as_json", action="store_true")
+
+    def run(a):
+        import json
+        from .diagnostics import criteria_drift, format_drift, queue_blind_reaudit
+        if a.queue_blind:
+            try:
+                queued = queue_blind_reaudit(a.dir, a.labels, fraction=a.fraction)
+            except (atif.AtifError, ValueError) as exc:
+                print(exc, file=sys.stderr)
+                return 1
+            if a.as_json:
+                print(json.dumps(queued, indent=2, sort_keys=True, allow_nan=False))
+            else:
+                print(f"{len(queued)} blind re-audit runs queued in {a.labels / 'suggestions.json'}")
+            return 0
+        if a.against is None:
+            print("pass either --against <second-labels-dir> or --queue-blind", file=sys.stderr)
+            return 1
+        rows = criteria_drift(a.dir, a.labels, a.against)
+        if a.as_json:
+            print(json.dumps(rows, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(format_drift(rows))
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("transitions")
+def _transitions(sub):
+    p = sub.add_parser("transitions", help="agent phase transition matrix (pass vs fail) and first-failure step attribution")
+    p.add_argument("log", type=Path)
+    p.add_argument("--eval-dir", type=Path, default=None)
+    p.add_argument("--json", dest="as_json", action="store_true")
+
+    def run(a):
+        import json
+        from .diagnostics import format_transitions, phase_transitions
+        try:
+            rep = phase_transitions(a.log, eval_dir=a.eval_dir)
+        except atif.AtifError as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        if a.as_json:
+            print(json.dumps(rep, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(format_transitions(rep))
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("card")
+def _card(sub):
+    p = sub.add_parser("card", help="generate a single-file SHA-256 CSP-hardened HTML Eval Card")
+    p.add_argument("log", type=Path)
+    p.add_argument("--out", type=Path, required=True, help="output .html file path")
+    p.add_argument("--eval-dir", type=Path, default=None, help="optional eval directory containing calibration.json")
+    p.add_argument("--by", default="agent")
+    p.add_argument("--compare", type=Path, default=None, help="optional second Inspect log for paired A/B table")
+    p.add_argument("--a", dest="group_a", default=None)
+    p.add_argument("--b", dest="group_b", default=None)
+
+    def run(a):
+        from .html_card import render_eval_card_html, write_eval_card
+        cal = (a.eval_dir / "calibration.json") if a.eval_dir is not None else None
+        try:
+            html_text = render_eval_card_html(
+                a.log,
+                calibration=cal,
+                by=a.by,
+                compare_log=a.compare,
+                group_a=a.group_a,
+                group_b=a.group_b,
+                eval_dir=a.eval_dir,
+            )
+            write_eval_card(a.out, html_text)
+        except (atif.AtifError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        print(a.out)
+        return 0
+    p.set_defaults(run=run)
+
+
 @command("reward")
 def _reward(sub):
     p = sub.add_parser("reward", help="print a Harbor reward.json from an Inspect log of one trajectory")
@@ -385,20 +538,28 @@ def _report(sub):
 def _suggest(sub):
     from .quick import STRATEGIES
 
-    p = sub.add_parser("suggest", help="queue a scorer's verdicts for yes/no labeling in the review app")
+    p = sub.add_parser("suggest", help="queue a scorer's verdicts or unexplained failures for review")
     p.add_argument("log", type=Path, help="Inspect eval log")
-    p.add_argument("--mode", action="append", required=True, help="repeat for several modes")
+    p.add_argument("--mode", action="append", default=[], help="repeat for several modes")
+    p.add_argument("--unexplained", action="store_true", help="queue verifier-failed runs where zero modes fired")
     p.add_argument("--data", type=Path, default=Path("error_discovery_data"))
     p.add_argument("--eval-dir", type=Path, default=None, help="benchmark directory for resolving relative trajectory paths")
-    p.add_argument("-n", type=int, default=20, help="runs per mode to queue")
+    p.add_argument("-n", type=int, default=20, help="runs per mode (or max unexplained runs)")
     p.add_argument("--strategy", choices=STRATEGIES, default="task-diverse",
                    help="sampling strategy: task-diverse (default), adaptive (Lee et al.), or balanced")
     p.add_argument("--calibration", type=Path, default=None,
                    help="optional calibration.json for adaptive allocation")
 
     def run(a):
-        from .quick import suggest
+        from .quick import suggest, suggest_unexplained
         try:
+            if a.unexplained:
+                out = suggest_unexplained(a.log, a.data, n=a.n, eval_dir=a.eval_dir)
+                print(f"{len(out)} unexplained failure runs queued; open the review app to open-code new modes")
+                return 0
+            if not a.mode:
+                print("pass at least one --mode or --unexplained", file=sys.stderr)
+                return 1
             out = suggest(a.log, a.mode, a.data, a.n, eval_dir=a.eval_dir,
                           strategy=a.strategy, calibration=a.calibration)
         except (atif.AtifError, ValueError) as e:

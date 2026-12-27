@@ -131,3 +131,106 @@ def format_comparison(doc: dict) -> str:
             f"{r['delta']:>+7.3f} {f'{lo:+.2f}..{hi:+.2f}':>15} {r['p_adjusted']:>7.4f} {wtl:>10}{unmatched}"
         )
     return "\n".join(lines)
+
+
+def distill_check(
+    log_judge: Path | str,
+    log_code: Path | str,
+    *,
+    split: str = "dev",
+    max_tpr_drop: float = 0.05,
+    max_tnr_drop: float = 0.05,
+) -> list[dict]:
+    """Verify whether deterministic code checks match or beat an LLM judge on labeled runs."""
+    from .calibrate import _rates_from_log
+
+    lj = atif.read_local_eval_log(log_judge)
+    lc = atif.read_local_eval_log(log_code)
+    rj = _rates_from_log(lj, split)
+    rc = _rates_from_log(lc, split)
+
+    j_map: dict[str, dict[str, tuple[int, str | None]]] = defaultdict(dict)
+    c_map: dict[str, dict[str, tuple[int, str | None]]] = defaultdict(dict)
+    for s in lj.samples or []:
+        for m, sc in (s.scores or {}).items():
+            md = sc.metadata or {}
+            if split != "all" and md.get("split") != split:
+                continue
+            j_map[m][str(s.id)] = (1 if sc.value == 1 else 0, md.get("label"))
+    for s in lc.samples or []:
+        for m, sc in (s.scores or {}).items():
+            md = sc.metadata or {}
+            if split != "all" and md.get("split") != split:
+                continue
+            c_map[m][str(s.id)] = (1 if sc.value == 1 else 0, md.get("label"))
+
+    rows: list[dict] = []
+    for mode in sorted(set(j_map) & set(c_map)):
+        shared_ids = sorted(set(j_map[mode]) & set(c_map[mode]))
+        if not shared_ids:
+            continue
+        agree = 0
+        code_better: list[str] = []
+        judge_better: list[str] = []
+        unlabeled_disagree: list[str] = []
+        for sid in shared_ids:
+            jv, jlbl = j_map[mode][sid]
+            cv, clbl = c_map[mode][sid]
+            lbl = clbl if clbl is not None else jlbl
+            if jv == cv:
+                agree += 1
+                continue
+            if lbl == "fail":
+                (code_better if cv == 1 else judge_better).append(sid)
+            elif lbl == "pass":
+                (code_better if cv == 0 else judge_better).append(sid)
+            else:
+                unlabeled_disagree.append(sid)
+
+        jr, cr = rj.get(mode), rc.get(mode)
+        jtpr, jtnr = (jr.tpr, jr.tnr) if jr else (None, None)
+        ctpr, ctnr = (cr.tpr, cr.tnr) if cr else (None, None)
+        dtpr = (ctpr - jtpr) if (ctpr is not None and jtpr is not None) else None
+        dtnr = (ctnr - jtnr) if (ctnr is not None and jtnr is not None) else None
+
+        if dtpr is None or dtnr is None:
+            verdict = "INSUFFICIENT_LABELS"
+        elif dtpr >= -max_tpr_drop and dtnr >= -max_tnr_drop:
+            verdict = "READY_TO_RETIRE_JUDGE"
+        else:
+            verdict = "KEEP_JUDGE"
+
+        rows.append(
+            {
+                "mode": mode,
+                "n_shared": len(shared_ids),
+                "agreement": agree / len(shared_ids),
+                "judge_tpr": jtpr,
+                "judge_tnr": jtnr,
+                "code_tpr": ctpr,
+                "code_tnr": ctnr,
+                "delta_tpr": dtpr,
+                "delta_tnr": dtnr,
+                "code_right_judge_wrong": code_better,
+                "judge_right_code_wrong": judge_better,
+                "unlabeled_disagree": unlabeled_disagree,
+                "verdict": verdict,
+            }
+        )
+    return rows
+
+
+def format_distill(rows: list[dict]) -> str:
+    if not rows:
+        return "No shared modes found between judge and code logs."
+    lines = [
+        f"{'mode':<28} {'n':>4} {'agree':>6} {'J(TPR/TNR)':>13} {'C(TPR/TNR)':>13} {'code+':>6} {'jdg+':>5}  verdict"
+    ]
+    fmt_p = lambda a, b: "n/a" if (a is None or b is None) else f"{a:.2f}/{b:.2f}"
+    for r in rows:
+        lines.append(
+            f"{r['mode']:<28} {r['n_shared']:>4} {r['agreement']:>6.3f} "
+            f"{fmt_p(r['judge_tpr'], r['judge_tnr']):>13} {fmt_p(r['code_tpr'], r['code_tnr']):>13} "
+            f"{len(r['code_right_judge_wrong']):>6} {len(r['judge_right_code_wrong']):>5}  {r['verdict']}"
+        )
+    return "\n".join(lines)

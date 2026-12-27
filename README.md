@@ -35,7 +35,7 @@ With [uv](https://docs.astral.sh/uv/), clone the repo for the example checks
 and run them over a Harbor job, where each trial records its outcome:
 
 ```bash
-git clone --branch v0.1.12 https://github.com/dramdass/atif-evals && cd atif-evals
+git clone --branch v0.2.0 https://github.com/dramdass/atif-evals && cd atif-evals
 uv run atif-evals convert jobs/<job> --from harbor-job --out atif
 uv run atif-evals audit atif                                                        # deterministic checks, pass@k / pass^k, reward-hacking hygiene
 uv run inspect eval examples/tb2-audit/task.py -T trajectories=atif --model mockllm/model --log-dir logs
@@ -74,6 +74,19 @@ decision captures to independently supplied outcomes without treating them as co
 When verifier rewards are present, `audit` and `breakdown --reliability` report unbiased finite-sample `pass@k` and `pass^k` with task-clustered bootstrap intervals, task consistency (`always_pass`, `flaky`, `always_fail`), false-completion rate `P(fail | done)`, step and cost-of-pass telemetry, and single-trial or saturation warnings. Pass `--fail-on <check>` to exit with code 2 in CI when a check flags a run.
 
 `atif-evals compare <log_a> [log_b]` compares two agents in one log (`--a` and `--b`) or two logs on their exact shared task intersection. It reports unmatched task counts, paired task-level deltas with task-clustered bootstrap intervals, two-sided sign-flip permutation p-values, Holm-Bonferroni adjusted p-values across modes, and task win/tie/loss counts.
+
+Additional closed-loop diagnostics run locally without calling a model:
+
+```bash
+uv run atif-evals breakdown logs/<log>.eval --coverage --lift      # unexplained failure share + causal lift
+uv run atif-evals suggest logs/<log>.eval --unexplained            # queue verifier failures with zero modes firing
+uv run atif-evals calibrate logs/dev.eval --split dev --power      # delta-method label-budget plan
+uv run atif-evals distill logs/judge.eval logs/code.eval           # verify code checks before retiring an LLM judge
+uv run atif-evals errors logs/dev.eval --split dev                 # FP/FN triage (judge bug vs. criteria drift)
+uv run atif-evals drift atif --labels labels_a --against labels_b  # Cohen's kappa + `--queue-blind` re-audit
+uv run atif-evals transitions logs/<log>.eval                      # pass vs. fail phase transitions + modal failure step
+uv run atif-evals card logs/<log>.eval --out eval-card.html        # single-file SHA-256 CSP-locked HTML Eval Card
+```
 
 ## Judges and labels
 

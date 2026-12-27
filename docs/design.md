@@ -189,6 +189,8 @@ agents or two logs on their shared task intersection with paired task-clustered
 bootstrap intervals, sign-flip permutation p-values, and Holm-Bonferroni
 adjustment across modes.
 
+For closed-loop error discovery and judge iteration without model calls, `breakdown --coverage --lift` reports failure-mode coverage and conditional lift, `suggest --unexplained` queues unexplained verifier failures, `calibrate --power` prints a delta-method label-budget plan, `distill` checks candidate code checks head-to-head against calibrated judges, `errors` and `drift` surface FP/FN disagreements and Cohen's kappa (with `--queue-blind` re-audits), `transitions` computes pass vs. fail phase transition matrices, and `card --out <file.html>` renders a single-file SHA-256 CSP-locked static HTML Eval Card.
+
 ## Benchmarks
 
 `atif-evals harbor <dir> --env <environment dir> --out <path>` writes one

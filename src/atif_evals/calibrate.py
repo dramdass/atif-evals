@@ -1,6 +1,7 @@
 """Measure scorers against labels, and correct observed failure rates for scorer error."""
 from __future__ import annotations
 
+import math
 import os
 from collections import defaultdict
 from dataclasses import dataclass
@@ -217,19 +218,111 @@ def _fmt_ci(ci: tuple[float, float] | None) -> str:
     return f"{ci[0]:.2f}-{ci[1]:.2f}"
 
 
-def print_rates(r: dict[str, ModeRates]) -> None:
-    print(
+def power_plan(
+    tpr: float | None,
+    tnr: float | None,
+    n_pos: int,
+    n_neg: int,
+    *,
+    observed: float = 0.30,
+    n_eval: int = 500,
+    target_half_width: float = 0.06,
+    max_additional: int = 2000,
+) -> dict:
+    """Delta-method Rogan-Gladen CI half-width and label-budget recommendation."""
+    if tpr is None or tnr is None or tpr + tnr <= 1.0 or n_pos <= 0 or n_neg <= 0 or n_eval <= 0:
+        return {
+            "achievable": False,
+            "current_half_width": None,
+            "target_half_width": target_half_width,
+            "add_pos": None,
+            "add_neg": None,
+            "bottleneck": "insufficient calibration labels or chance-level scorer",
+        }
+    denom = tpr + tnr - 1.0
+    theta = min(1.0, max(0.0, (observed + tnr - 1.0) / denom))
+    p_eff = min(max(observed, 0.02), 0.98)
+    tpr_eff = min(max(tpr, 0.5 / (n_pos + 1)), 1.0 - 0.5 / (n_pos + 1))
+    tnr_eff = min(max(tnr, 0.5 / (n_neg + 1)), 1.0 - 0.5 / (n_neg + 1))
+    theta_eff = min(max(theta, 0.05), 0.95)
+
+    def _var_terms(np_cur: int, nn_cur: int) -> tuple[float, float, float]:
+        inv_d2 = 1.0 / (denom * denom)
+        v_eval = inv_d2 * (p_eff * (1.0 - p_eff) / n_eval)
+        v_pos = inv_d2 * (theta_eff * theta_eff) * (tpr_eff * (1.0 - tpr_eff) / np_cur)
+        v_neg = inv_d2 * ((1.0 - theta_eff) ** 2) * (tnr_eff * (1.0 - tnr_eff) / nn_cur)
+        return v_eval, v_pos, v_neg
+
+    def _hw(np_cur: int, nn_cur: int) -> float:
+        ve, vp, vn = _var_terms(np_cur, nn_cur)
+        return 1.96 * math.sqrt(ve + vp + vn)
+
+    ve0, vp0, vn0 = _var_terms(n_pos, n_neg)
+    cur_hw = 1.96 * math.sqrt(ve0 + vp0 + vn0)
+    bottleneck = max((("eval_runs", ve0), ("positive_labels", vp0), ("negative_labels", vn0)), key=lambda x: x[1])[0]
+    floor_hw = 1.96 * math.sqrt(ve0)
+    if cur_hw <= target_half_width:
+        return {
+            "achievable": True,
+            "current_half_width": round(cur_hw, 4),
+            "target_half_width": target_half_width,
+            "add_pos": 0,
+            "add_neg": 0,
+            "bottleneck": bottleneck,
+        }
+    if floor_hw >= target_half_width:
+        return {
+            "achievable": False,
+            "current_half_width": round(cur_hw, 4),
+            "target_half_width": target_half_width,
+            "add_pos": None,
+            "add_neg": None,
+            "bottleneck": "eval_runs",
+        }
+    ap = an = 0
+    while _hw(n_pos + ap, n_neg + an) > target_half_width and (ap + an) < max_additional:
+        if _hw(n_pos + ap + 1, n_neg + an) <= _hw(n_pos + ap, n_neg + an + 1):
+            ap += 1
+        else:
+            an += 1
+    achieved = _hw(n_pos + ap, n_neg + an) <= target_half_width
+    return {
+        "achievable": achieved,
+        "current_half_width": round(cur_hw, 4),
+        "target_half_width": target_half_width,
+        "add_pos": ap if achieved else None,
+        "add_neg": an if achieved else None,
+        "bottleneck": bottleneck,
+    }
+
+
+def print_rates(r: dict[str, ModeRates], *, show_power: bool = False, target_hw: float = 0.06) -> None:
+    hdr = (
         f"{'mode':<40} {'TPR':>6} {'TNR':>6} {'TP':>4} {'FN':>4} {'TN':>4} {'FP':>4} "
         f"{'J':>5} {'kappa':>6} {'MCC':>6} {'TPR 95% CI':>11} {'TNR 95% CI':>11}"
     )
+    if show_power:
+        hdr += f"  {'±CI':>6}  {'need (+pos/+neg)':>18}"
+    print(hdr)
     fmt = lambda x: "  n/a" if x is None else f"{x:6.2f}"
     fmt5 = lambda x: "  n/a" if x is None else f"{x:5.2f}"
     warnings: list[str] = []
     for m, v in sorted(r.items()):
-        print(
+        line = (
             f"{m:<40} {fmt(v.tpr)} {fmt(v.tnr)} {v.tp:>4} {v.fn:>4} {v.tn:>4} {v.fp:>4} "
             f"{fmt5(v.youden_j)} {fmt(v.kappa)} {fmt(v.mcc)} {_fmt_ci(v.tpr_ci):>11} {_fmt_ci(v.tnr_ci):>11}"
         )
+        if show_power:
+            pp = power_plan(v.tpr, v.tnr, v.tp + v.fn, v.tn + v.fp, target_half_width=target_hw)
+            hw_s = "  n/a" if pp["current_half_width"] is None else f"±{pp['current_half_width']*100:4.1f}%"
+            if pp["achievable"] and pp["add_pos"] == 0 and pp["add_neg"] == 0:
+                need_s = f"ok (<=±{target_hw*100:.0f}%)"
+            elif pp["achievable"]:
+                need_s = f"+{pp['add_pos']} pos, +{pp['add_neg']} neg"
+            else:
+                need_s = pp["bottleneck"]
+            line += f"  {hw_s:>6}  {need_s:>18}"
+        print(line)
         n_pos, n_neg = v.tp + v.fn, v.tn + v.fp
         if v.youden_j is not None and v.youden_j <= 0.2:
             warnings.append(f"{m}: weak judge separation (Youden J={v.youden_j:.2f}); Rogan-Gladen variance will be wide")

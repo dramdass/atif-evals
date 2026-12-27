@@ -10,7 +10,7 @@ reviewer do the judgment.
 
 Before starting, check that `atif-evals`, `inspect` and `harbor` are on the
 path. If they aren't, ask the user to run
-`uv tool install git+https://github.com/dramdass/atif-evals@v0.1.12 --with-executables-from inspect-ai,harbor`.
+`uv tool install git+https://github.com/dramdass/atif-evals@v0.2.0 --with-executables-from inspect-ai,harbor`.
 Step 6 also needs Docker. The evals skills come from the `evals` plugin. If
 `evals:error-discovery` isn't available, stop and ask the user to run
 `claude plugin marketplace add ai-evals-course/evals-skills` and
@@ -119,7 +119,11 @@ To measure failure rates on new runs, convert them as in step 1 with
 ```bash
 inspect eval evals/atif/task.py -T trajectories=atif-new --model-role grader=<model> --model mockllm/model --log-dir logs/new
 atif-evals calibrate logs/new/<newest>.eval --split unlabeled --eval-dir evals/atif
+atif-evals breakdown logs/new/<newest>.eval --coverage --lift --eval-dir evals/atif
+atif-evals card logs/new/<newest>.eval --eval-dir evals/atif --out eval-card.html
 ```
+
+Use `atif-evals suggest <log> --unexplained` to queue unexplained verifier failures, `atif-evals errors <log> --split dev` and `atif-evals drift atif --labels error_discovery_data --queue-blind` to detect criteria drift, `atif-evals distill <judge.eval> <code.eval>` before retiring an LLM judge for a code check, and `atif-evals transitions <log>` for pass vs. fail phase transitions.
 
 ## 6. Benchmark
 

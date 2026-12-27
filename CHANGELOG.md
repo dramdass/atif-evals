@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0
+
+- Relicensed to Apache License 2.0.
+- Add dual-uncertainty Rogan-Gladen confidence intervals (Lee et al., 2026), Wilson TPR/TNR CIs, Youden's J, Cohen's kappa, MCC, delta-method label-budget power planner (`calibrate --power`), unbiased `pass@k`/`pass^k` (`breakdown --reliability`), eight built-in deterministic trajectory audits (`audit`), and Holm-Bonferroni paired comparisons (`compare`).
+- Add failure-mode coverage and conditional lift (`breakdown --coverage --lift`), unexplained-failure review triage (`suggest --unexplained`), judge-to-code distillation gate (`distill`), FP/FN error triage (`errors`), criteria-drift Cohen's kappa and blind re-audit queuing (`drift`), zero-LLM agent phase transition matrix (`transitions`), and single-file SHA-256 CSP-locked HTML Eval Card (`card`).
+
 ## 0.1.12
 
 - Eliminate intermediate-symlink escapes in `convert/harbor_job.py` and `report.py` via step-by-step `dir_fd` `O_NOFOLLOW` directory opens.

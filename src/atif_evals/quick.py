@@ -244,3 +244,68 @@ def suggest(
         return out
     finally:
         os.close(dir_fd)
+
+
+def suggest_unexplained(
+    log,
+    data_dir: Path,
+    *,
+    n: int = 20,
+    ignore_modes: tuple[str, ...] = ("declared-done",),
+    eval_dir: Path | None = None,
+) -> list[dict]:
+    """Queue verifier-failed runs where ZERO non-ignored failure modes fired (for open-coding discovery)."""
+    from .breakdown import _finite_reward
+
+    data_dir = Path(data_dir)
+    ignored = set(ignore_modes)
+    dir_fd = open_private_dir(data_dir)
+    try:
+        candidates: list[tuple[int, str, object, Path, object]] = []
+        for s in _samples(log):
+            meta = s.metadata or {}
+            reward = _finite_reward(meta.get("reward"))
+            if reward is None or reward >= 1.0:
+                continue
+            fired = [m for m, sc in (s.scores or {}).items() if m not in ignored and sc.value == 1]
+            if fired:
+                continue
+            root, path = _resolve_sample_path(meta.get("trajectory"), eval_dir, data_dir)
+            t = _load_contained(root, path)
+            digest = meta.get("trajectory_sha256")
+            if not isinstance(digest, str) or not digest:
+                raise atif.AtifError("trajectory digest missing; rebuild the benchmark before suggesting")
+            if atif.trajectory_digest(t) != digest:
+                raise atif.AtifError("trajectory content changed; rebuild the benchmark before suggesting")
+            tid = atif.traj_id(t, path)
+            candidates.append((-len(t.steps), tid, s, path, t))
+
+        candidates.sort(key=lambda row: (row[0], row[1]))
+        out: list[dict] = []
+        for _, tid, _, _, t in candidates[:n]:
+            anchor = _anchor(t, None)
+            if anchor is None:
+                continue
+            step_id, field, quote = anchor
+            out.append(
+                {
+                    "id": f"unexplained-{tid}",
+                    "trajectory_id": tid,
+                    "mode": "unexplained-failure",
+                    "verdict": "fail",
+                    "explanation": "Verifier failed, but no existing failure mode fired (open-coding candidate).",
+                    "step_id": step_id,
+                    "field": field,
+                    "quote": quote,
+                    "status": "pending",
+                }
+            )
+        cur = {s["id"]: s for s in _read_json_if_exists("suggestions.json", dir_fd, [])}
+        out = [s for s in out if cur.get(s["id"], {}).get("status") != "labeled"]
+        cur.update({s["id"]: s for s in out})
+        write_private_json(Path("suggestions.json"), list(cur.values()), dir_fd=dir_fd)
+        old = _read_json_if_exists("samples.json", dir_fd, [])
+        write_private_json(Path("samples.json"), sorted(set(old) | {s["trajectory_id"] for s in out}), dir_fd=dir_fd)
+        return out
+    finally:
+        os.close(dir_fd)

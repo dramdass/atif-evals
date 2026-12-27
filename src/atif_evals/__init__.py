@@ -3,4 +3,4 @@ import os
 
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
 
-__version__ = "0.1.12"
+__version__ = "0.2.0"
