@@ -40,7 +40,9 @@ jobs:
         if: steps.check.outputs.changed == 'true'
         with:
           name: tb2-tracker-results
-          path: examples/tb2-audit/results
+          path: |
+            examples/tb2-audit/results/summary.csv
+            examples/tb2-audit/results/README.md
           retention-days: 1
           if-no-files-found: error
   open-pr:
@@ -65,12 +67,41 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          if [ -z "$(git status --porcelain examples/tb2-audit/results)" ]; then echo "nothing new"; exit 0; fi
+          set -euo pipefail
+          if [ -L examples/tb2-audit/results ]; then
+            echo "symlink not permitted: examples/tb2-audit/results" >&2
+            exit 1
+          fi
+          if [ -n "$(find examples/tb2-audit/results -type l)" ]; then
+            echo "symlink not permitted under examples/tb2-audit/results" >&2
+            exit 1
+          fi
+          while IFS= read -r -d '' entry; do
+            case "$entry" in
+              examples/tb2-audit/results/summary.csv|examples/tb2-audit/results/README.md)
+                if [ ! -f "$entry" ] || [ -L "$entry" ]; then
+                  echo "expected regular file: $entry" >&2
+                  exit 1
+                fi
+                ;;
+              *)
+                if [ ! -f "$entry" ] || [ -L "$entry" ] || ! git ls-files --error-unmatch -- "$entry" >/dev/null 2>&1 || ! git diff --quiet -- "$entry"; then
+                  echo "unexpected or modified file under examples/tb2-audit/results: $entry" >&2
+                  exit 1
+                fi
+                ;;
+            esac
+          done < <(find examples/tb2-audit/results -mindepth 1 -print0)
+          if [ ! -f examples/tb2-audit/results/summary.csv ] || [ ! -f examples/tb2-audit/results/README.md ]; then
+            echo "missing expected tracker output files" >&2
+            exit 1
+          fi
+          if [ -z "$(git status --porcelain -- examples/tb2-audit/results/summary.csv examples/tb2-audit/results/README.md)" ]; then echo "nothing new"; exit 0; fi
           branch="tracker/${RUN_ID}-${RUN_ATTEMPT}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$branch"
-          git add examples/tb2-audit/results
+          git add -- examples/tb2-audit/results/summary.csv examples/tb2-audit/results/README.md
           git commit -m "tb2-audit: tracker update $(date +%Y-%m-%d)"
           auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
           GIT_CONFIG_COUNT=1 \

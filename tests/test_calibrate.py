@@ -84,3 +84,33 @@ def test_corrected_omitted_on_model_or_hash_mismatch(tmp_path):
     (out / "calibration.json").write_text(json.dumps(cal))
     rep = calibrate.unlabeled_rates(unl, out / "calibration.json")
     assert rep["grep"]["corrected"] is None and "hash" in rep["grep"]["note"]
+
+
+def test_calibrate_and_unlabeled_rates_fail_closed_on_mixed_or_missing_hashes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from atif_evals import atif
+
+    def fake_log(hashes):
+        samples = [
+            SimpleNamespace(
+                id=f"s{i}",
+                scores={"grep": SimpleNamespace(value=1, metadata={"split": "test", "label": "fail", **({"hash": h} if h is not None else {})})},
+            )
+            for i, h in enumerate(hashes)
+        ]
+        return SimpleNamespace(eval=SimpleNamespace(model_roles={}), samples=samples)
+
+    cal_path = tmp_path / "calibration.json"
+    cal_path.write_text(json.dumps({"grader_model": None, "modes": {"grep": {"tpr": 0.9, "tnr": 0.9, "hash": "good"}}}))
+
+    # Disagreement where last sample matches good hash still fails closed in both calibrate and unlabeled_rates.
+    for bad_hashes in (["other", "good"], [None, "good"], ["good", None], ["good", ""]):
+        monkeypatch.setattr(atif, "read_local_eval_log", lambda *a, _h=bad_hashes, **kw: fake_log(_h))
+        out_dir = tmp_path / f"out_{len(bad_hashes)}_{bad_hashes[0]}"
+        out_dir.mkdir(exist_ok=True)
+        with pytest.raises(ValueError, match="hash"):
+            calibrate.calibrate("dummy.eval", out_dir, "test")
+        assert not (out_dir / "calibration.json").exists()
+
+        rep = calibrate.unlabeled_rates("dummy.eval", cal_path)
+        assert rep["grep"]["corrected"] is None and "hash" in rep["grep"]["note"]

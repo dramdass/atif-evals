@@ -12,9 +12,13 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import http.client
 import importlib.util
+import ipaddress
 import os
 import re
+import socket
+import ssl
 import sys
 import tempfile
 import threading
@@ -22,8 +26,17 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.parse import quote, urljoin, urlsplit
+from urllib.request import (
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    OpenerDirector,
+    ProxyHandler,
+    Request,
+    UnknownHandler,
+)
 from datetime import date
 from pathlib import Path
 
@@ -37,9 +50,180 @@ ROOT = "submissions/terminal-bench/2.0"
 CHECKS = Path(__file__).parent / "checks"
 BATCH = 4
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,200}")
+MAX_AGENT_CHARS = 128
 FIELDS = ["submission", "tree", "revision", "check_revision", "measured", "agent", "done_source",
           "status", "trials", "converted", "runs", "passed", "said_done", "done_tasks",
           "wrong_when_done", "ci_low", "ci_high", "only_looked_when_wrong"]
+_NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _sanitize_agent(value: object) -> str:
+    """Keep printable ASCII, strip newlines/tabs, cap length, and neutralize CSV formulas."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = "".join(ch for ch in value if 0x20 <= ord(ch) <= 0x7E).strip()
+    if cleaned and cleaned[0] in ("=", "+", "-", "@"):
+        cleaned = "'" + cleaned
+    return cleaned[:MAX_AGENT_CHARS]
+
+
+def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None and _is_disallowed_ip(ip.ipv4_mapped):
+            return True
+        if ip.sixtofour is not None and _is_disallowed_ip(ip.sixtofour):
+            return True
+        if ip.teredo is not None:
+            server, client = ip.teredo
+            if _is_disallowed_ip(server) or _is_disallowed_ip(client):
+                return True
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
+            return True
+    return (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _validate_https_url(url: str) -> tuple[str, int, list[tuple]]:
+    parsed = urlsplit(url)
+    if parsed.scheme != "https":
+        raise ValueError(f"disallowed URL scheme: {parsed.scheme!r}")
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError("credentials in URL are not permitted")
+    if "%" in parsed.netloc:
+        raise ValueError("percent-encoded or scoped host is not permitted")
+    host = parsed.hostname
+    if not host or "%" in host:
+        raise ValueError("missing or invalid hostname")
+    try:
+        raw_port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"invalid port: {exc}") from exc
+    if raw_port is None:
+        port = 443
+    elif not (1 <= raw_port <= 65535):
+        raise ValueError(f"invalid port: {raw_port}")
+    else:
+        port = raw_port
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise URLError(exc) from exc
+    if not infos:
+        raise URLError(f"no DNS addresses for {host}")
+    validated: list[tuple] = []
+    for info in infos:
+        ip_raw = info[4][0]
+        if "%" in ip_raw:
+            raise ValueError(f"disallowed non-global IP: {ip_raw}")
+        try:
+            ip = ipaddress.ip_address(ip_raw)
+        except ValueError as exc:
+            raise ValueError(f"disallowed non-global IP: {ip_raw}") from exc
+        if _is_disallowed_ip(ip):
+            raise ValueError(f"disallowed non-global IP: {ip_raw}")
+        validated.append(info)
+    return host, port, validated
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(
+        self,
+        host: str,
+        port: int | None = None,
+        *,
+        pinned_host: str,
+        pinned_port: int,
+        pinned_addrs: list[tuple],
+        timeout: float = socket._GLOBAL_DEFAULT_TIMEOUT,
+        source_address: tuple[str, int] | None = None,
+        context: ssl.SSLContext | None = None,
+    ) -> None:
+        super().__init__(host, port=port, timeout=timeout, source_address=source_address, context=context)
+        self._pinned_host = pinned_host
+        self._pinned_port = pinned_port
+        self._pinned_addrs = pinned_addrs
+
+    def connect(self) -> None:
+        if self._tunnel_host:
+            raise ValueError("HTTPS proxy tunneling is disabled")
+        req_host = self.host[1:-1] if self.host.startswith("[") and self.host.endswith("]") else self.host
+        if req_host.lower() != self._pinned_host.lower() or self.port != self._pinned_port:
+            raise ValueError(f"pinned host mismatch: {self.host}:{self.port}")
+        last_err: OSError | None = None
+        sock: socket.socket | None = None
+        for family, socktype, proto, _, sockaddr in self._pinned_addrs:
+            candidate: socket.socket | None = None
+            try:
+                candidate = socket.socket(family, socktype, proto)
+                if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                    candidate.settimeout(self.timeout)
+                if self.source_address:
+                    candidate.bind(self.source_address)
+                candidate.connect(sockaddr)
+                sock = candidate
+                break
+            except OSError as exc:
+                last_err = exc
+                if candidate is not None:
+                    candidate.close()
+        if sock is None:
+            raise last_err if last_err is not None else OSError("failed to connect to validated address")
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self._pinned_host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _SafeHTTPSHandler(HTTPSHandler):
+    def __init__(self) -> None:
+        super().__init__(context=ssl.create_default_context())
+
+    def https_open(self, req: Request):
+        pinned_host, pinned_port, pinned_addrs = _validate_https_url(req.full_url)
+
+        def _factory(host: str, **kwargs):
+            return _PinnedHTTPSConnection(
+                host,
+                pinned_host=pinned_host,
+                pinned_port=pinned_port,
+                pinned_addrs=pinned_addrs,
+                **kwargs,
+            )
+
+        return self.do_open(_factory, req, context=self._context)
+
+
+class _SafeHTTPSRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urljoin(req.full_url, newurl)
+        _validate_https_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _build_https_opener() -> OpenerDirector:
+    opener = OpenerDirector()
+    for handler in (
+        ProxyHandler({}),
+        UnknownHandler(),
+        _SafeHTTPSHandler(),
+        HTTPDefaultErrorHandler(),
+        _SafeHTTPSRedirectHandler(),
+        HTTPErrorProcessor(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+_HTTPS_OPENER = _build_https_opener()
 
 def check_revision() -> str:
     """Invalidate measurements when a check, parsing rule or tracker changes."""
@@ -76,7 +260,7 @@ def summarize_models(models) -> tuple[dict, list[dict]]:
             continue
         said = done_check(t)
         runs.append({"trial": tid, "task": (t.extra or {}).get("task_id") or atif.task_id(t, path),
-                     "agent": h.get("agent", ""), "reward": h["reward"], "said_done": said.failed,
+                     "agent": _sanitize_agent(h.get("agent", "")), "reward": h["reward"], "said_done": said.failed,
                      "explicit": said.explanation == "called mark_task_complete",
                      "only_looked": looked_check(t).failed})
     done = [r for r in runs if r["said_done"]]
@@ -86,7 +270,7 @@ def summarize_models(models) -> tuple[dict, list[dict]]:
         by_task.setdefault(r["task"], []).append(int(r["reward"] < 1))
     lo, hi = _ci(by_task, 1000, 0) if len(by_task) >= 2 else (None, None)
     explicit = sum(r["explicit"] for r in done)
-    row = {"agent": runs[0]["agent"] if runs else "", "converted": converted, "runs": len(runs),
+    row = {"agent": _sanitize_agent(runs[0]["agent"]) if runs else "", "converted": converted, "runs": len(runs),
            "done_tasks": len(by_task),
            "passed": sum(r["reward"] >= 1 for r in runs), "said_done": len(done),
            "done_source": "none" if not done else "explicit" if explicit == len(done) else "mixed" if explicit else "inferred",
@@ -172,7 +356,7 @@ def _download_artifact(revision: str, path: str, dest: Path, size: int, gate: Do
         try:
             gate.wait()
             received = 0
-            with urlopen(req, timeout=60) as response, part.open("wb") as out:
+            with _HTTPS_OPENER.open(req, timeout=60) as response, part.open("wb") as out:
                 while chunk := response.read(1024 * 1024):
                     received += len(chunk)
                     if received > size:
@@ -261,7 +445,7 @@ def _write(out: Path, rows: list[dict]) -> None:
             tmp_csv = f.name
             w = csv.DictWriter(f, FIELDS)
             w.writeheader()
-            w.writerows(rows)
+            w.writerows([{**r, "agent": _sanitize_agent(r.get("agent", ""))} for r in rows])
         lines = ["# Terminal-Bench 2.0: how often \"done\" is wrong", "",
                  "Generated from public leaderboard trajectories. The table reports evaluation coverage "
                  "as outcome-labeled runs / converted trajectories / discovered trials. A run passed "

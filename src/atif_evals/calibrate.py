@@ -25,6 +25,16 @@ def _grader(log) -> str | None:
     return getattr(g, "model", None) if g is not None else None
 
 
+def _record_hash(hashes: dict[str, str | None], mode: str, sc) -> None:
+    raw = (sc.metadata or {}).get("hash")
+    digest = raw if isinstance(raw, str) and raw else None
+    if mode in hashes:
+        if hashes[mode] != digest:
+            hashes[mode] = None
+    else:
+        hashes[mode] = digest
+
+
 def _scores_from_log(log):
     for s in log.samples or []:
         for name, sc in (s.scores or {}).items():
@@ -70,7 +80,14 @@ def calibrate(log_path, base: Path, split: str) -> dict[str, ModeRates]:
     if split == "test" and not any(v.tp + v.fn + v.tn + v.fp for v in r.values()):
         raise ValueError(f"{log_path} has no labeled test samples; calibration.json left unchanged")
     if split == "test":
-        hashes = {name: (sc.metadata or {}).get("hash") for _, name, sc in _scores_from_log(log)}
+        hashes: dict[str, str | None] = {}
+        for _, name, sc in _scores_from_log(log):
+            _record_hash(hashes, name, sc)
+        bad_modes = sorted(m for m in r if not hashes.get(m))
+        if bad_modes:
+            raise ValueError(
+                f"{log_path} has inconsistent or missing scorer hash for {', '.join(bad_modes)}; calibration.json left unchanged"
+            )
         base_fd = atif.open_dir_nofollow(Path(base))
         try:
             write_private_json(
@@ -95,16 +112,16 @@ def calibrate(log_path, base: Path, split: str) -> dict[str, ModeRates]:
 def unlabeled_rates(log_path, calibration: Path) -> dict[str, dict]:
     cal = atif.loads_strict_json(atif.read_regular_bytes(calibration))
     flags: dict[str, list[int]] = {}
-    hashes: dict[str, str] = {}
+    hashes: dict[str, str | None] = {}
     grader = None
     for log, name, sc in _scores(log_path):
         grader = _grader(log)
         flags.setdefault(name, []).append(1 if sc.value == 1 else 0)
-        hashes[name] = (sc.metadata or {}).get("hash")
+        _record_hash(hashes, name, sc)
     out = {}
     for m, f in sorted(flags.items()):
         obs = sum(f) / len(f)
-        c, note = calibration_for(cal, m, hashes[m], grader)
+        c, note = calibration_for(cal, m, hashes.get(m), grader)
         corr = corrected(obs, c["tpr"], c["tnr"]) if c else None
         out[m] = {"n": len(f), "observed": obs, "corrected": corr, "note": note}
     return out

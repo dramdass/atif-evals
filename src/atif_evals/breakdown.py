@@ -11,7 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import atif
-from .calibrate import _grader, calibration_for, corrected
+from .calibrate import _grader, _record_hash, calibration_for, corrected
 
 OUTCOME_MODE = "verifier-failed"
 
@@ -63,7 +63,7 @@ def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outc
             if mode == given:
                 continue
             flags[(group, mode)][task].append(1 if sc.value == 1 else 0)
-            hashes[mode] = (sc.metadata or {}).get("hash")
+            _record_hash(hashes, mode, sc)
         if outcome == "all" and failed is not None:
             flags[(group, OUTCOME_MODE)][task].append(int(failed))
     rows = []

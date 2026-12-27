@@ -149,7 +149,7 @@ def test_download_rejects_size_mismatch_and_leaves_no_file(tmp_path,monkeypatch)
     t=tracker()
     class Response(io.BytesIO):
         pass
-    monkeypatch.setattr(t,"urlopen",lambda req,timeout:Response(b"1234"))
+    monkeypatch.setattr(t._HTTPS_OPENER,"open",lambda req,timeout:Response(b"1234"))
     target=tmp_path/"result.json"
     t._download_artifact("revision", "submissions/terminal-bench/2.0/A__m/job/trial/result.json",target,4,t.DownloadGate())
     assert target.read_bytes()==b"1234"
@@ -200,3 +200,87 @@ def test_submissions_aligns_depth_with_indexed_trial_artifact_and_write_cleans_t
     assert "GIT_CONFIG_KEY_0=" in wf
     assert "GIT_CONFIG_VALUE_0=" in wf
     assert "git -c " not in wf
+
+
+def test_tracker_https_opener_redirects_agent_csv_guard_and_ci_hardening(tmp_path, monkeypatch):
+    import io
+    import socket
+    from urllib.request import Request
+    import pytest
+
+    t = tracker()
+
+    # 1. Custom OpenerDirector disables proxies and non-HTTPS schemes.
+    assert not hasattr(t, "urlopen")
+    opener = t._HTTPS_OPENER
+    assert [type(h) for h in opener.handle_open["https"]] == [t._SafeHTTPSHandler]
+    assert "http" not in opener.handle_open
+    assert "file" not in opener.handle_open
+
+    # 2. Redirect handler rejects non-HTTPS, credentials, malformed port, and non-global / NAT64 IPs.
+    redir = t._SafeHTTPSRedirectHandler()
+    orig_req = Request("https://huggingface.co/datasets/x/resolve/rev/a")
+    for bad_target in (
+        "http://huggingface.co/plain",
+        "file:///etc/passwd",
+        "https://user:pass@huggingface.co/a",
+        "https://huggingface.co:99999/a",
+        "https://[fe80::1%25eth0]/a",
+    ):
+        with pytest.raises(ValueError):
+            redir.redirect_request(orig_req, io.BytesIO(), 302, "Found", {}, bad_target)
+
+    for bad_ip, family in (
+        ("127.0.0.1", socket.AF_INET),
+        ("169.254.169.254", socket.AF_INET),
+        ("10.0.0.5", socket.AF_INET),
+        ("64:ff9b::127.0.0.1", socket.AF_INET6),
+        ("::ffff:127.0.0.1", socket.AF_INET6),
+    ):
+        sockaddr = (bad_ip, 443, 0, 0) if family == socket.AF_INET6 else (bad_ip, 443)
+        monkeypatch.setattr(t.socket, "getaddrinfo", lambda *a, _sa=sockaddr, _f=family, **kw: [(_f, socket.SOCK_STREAM, 6, "", _sa)])
+        with pytest.raises(ValueError, match="non-global IP"):
+            redir.redirect_request(orig_req, io.BytesIO(), 302, "Found", {}, "https://cdn.example/file")
+
+    # Public HTTPS redirect succeeds.
+    monkeypatch.setattr(
+        t.socket,
+        "getaddrinfo",
+        lambda *a, **kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    next_req = redir.redirect_request(orig_req, io.BytesIO(), 302, "Found", {}, "https://cdn.example/file")
+    assert next_req.full_url == "https://cdn.example/file"
+
+    # 3. row["agent"] sanitization: printable ASCII, strip newlines/tabs, CSV formula guard, 128-char cap.
+    assert t._sanitize_agent("terminus-2/claude-sonnet") == "terminus-2/claude-sonnet"
+    assert t._sanitize_agent("=CMD|' /C calc'!A0") == "'=CMD|' /C calc'!A0"
+    assert t._sanitize_agent("\t=HYPERLINK(\"https://x\")\n") == "'=HYPERLINK(\"https://x\")"
+    assert t._sanitize_agent("  +1+1\r\n") == "'+1+1"
+    assert t._sanitize_agent("-2+3") == "'-2+3"
+    assert t._sanitize_agent("@SUM(1,2)") == "'@SUM(1,2)"
+    assert t._sanitize_agent("a\x00b\u2603c\td\ne") == "abcde"
+    capped = t._sanitize_agent("=" + "x" * 200)
+    assert len(capped) == 128 and capped.startswith("'=")
+
+    out = tmp_path / "results"
+    out.mkdir()
+    t._write(out, [{
+        "submission": "Sub__1", "tree": "t1", "revision": "r1", "check_revision": "c1",
+        "measured": "2026-12-27", "agent": "\t=1+1\nbad", "done_source": "explicit",
+        "status": "measured", "trials": 1, "converted": 1, "runs": 1, "passed": 1,
+        "said_done": 1, "done_tasks": 1, "wrong_when_done": 0.0, "ci_low": None,
+        "ci_high": None, "only_looked_when_wrong": None,
+    }])
+    [written] = list(csv.DictReader((out / "summary.csv").open()))
+    assert written["agent"] == "'=1+1bad"
+
+    # 4. Workflow & quickstart hardening assertions.
+    wf_tracker = (EX.parent.parent / ".github" / "workflows" / "tb2-tracker.yml").read_text()
+    assert "git add -- examples/tb2-audit/results/summary.csv examples/tb2-audit/results/README.md" in wf_tracker
+    assert "find examples/tb2-audit/results -type l" in wf_tracker
+    wf_ci = (EX.parent.parent / ".github" / "workflows" / "ci.yml").read_text()
+    assert "\nconcurrency:\n" in wf_ci
+    qs = (EX.parent / "quickstart" / "run.sh").read_text()
+    assert "shopt -s nullglob" in qs
+    assert 'evals=("$work"/logs/*.eval)' in qs
+    assert "$(ls " not in qs

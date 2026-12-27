@@ -198,3 +198,79 @@ def test_read_only_rejects_command_substitution():
         "awk '{print $1}' a.txt",
     ]:
         assert toolcalls.read_only(safe), safe
+
+
+def test_read_only_blocks_sed_awk_sort_find_option_cluster_bypasses():
+    # sed clustered flags and inline/next-arg -e expressions
+    for bad_sed in [
+        'sed -e 1p -ne "1e touch /tmp/x" foo.txt',
+        'sed -ne"1e touch /tmp/x" foo.txt',
+        'sed -re "1e id" foo.txt',
+        'sed -nE -e 1p -ne "w /tmp/leak" foo.txt',
+        "sed -ni 's/a/b/' foo.txt",
+        "sed -nf evil.sed foo.txt",
+        "sed -ie '1p' foo.txt",
+        "sed --in-place 's/a/b/' foo.txt",
+        "sed --file=evil.sed foo.txt",
+        "sed --unknown-flag '1p' foo.txt",
+    ]:
+        assert not toolcalls.read_only(bad_sed), bad_sed
+    for good_sed in [
+        "sed -ne '1,5p' foo.txt",
+        "sed -ne1p foo.txt",
+        "sed -es/a/i/g foo.txt",
+        "sed -n -e '1,5p' -e '/bar/p' foo.txt",
+    ]:
+        assert toolcalls.read_only(good_sed), good_sed
+
+    # awk attached options, --exec, and short flag clusters
+    for bad_awk in [
+        "awk -fscript.awk a.txt",
+        "awk -Escript.awk a.txt",
+        "awk -lext '{print}' a.txt",
+        "awk -iinplace '{print}' a.txt",
+        "awk --exec script.awk a.txt",
+        "awk --exec=script.awk a.txt",
+        "awk --file=script.awk a.txt",
+        "awk --load=ext '{print}' a.txt",
+        "awk --include=inplace '{print}' a.txt",
+        "awk -Pf script.awk a.txt",
+        "awk -ci inplace '{print}' a.txt",
+        "awk -Pl ext '{print}' a.txt",
+        "awk -PE script.awk a.txt",
+        "awk -Wexec=script.awk a.txt",
+    ]:
+        assert not toolcalls.read_only(bad_awk), bad_awk
+    for good_awk in [
+        "awk -F: '{print $1}' a.txt",
+        "awk -Finfo '{print $1}' a.txt",
+        "awk -vfoo=1 '{print foo}' a.txt",
+        "awk -e'{print $1}' a.txt",
+    ]:
+        assert toolcalls.read_only(good_awk), good_awk
+
+    # sort attached/clustered -o and --output
+    for bad_sort in [
+        "sort -o out.txt a.txt",
+        "sort -oout.txt a.txt",
+        "sort -uo out.txt a.txt",
+        "sort -uoout.txt a.txt",
+        "sort --output=out.txt a.txt",
+        "sort --output out.txt a.txt",
+        "sort --compress-program=sh a.txt",
+    ]:
+        assert not toolcalls.read_only(bad_sort), bad_sort
+    for good_sort in [
+        "sort -u a.txt",
+        "sort -rn -k2,2 a.txt",
+        "sort -- -ofile",
+    ]:
+        assert toolcalls.read_only(good_sort), good_sort
+
+    # find file-writing predicates -fprint0 and -fls
+    for bad_find in [
+        "find . -fprint0 out.txt",
+        "find . -fls out.txt",
+    ]:
+        assert not toolcalls.read_only(bad_find), bad_find
+    assert toolcalls.read_only("find . -name '*.py'")

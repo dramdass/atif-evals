@@ -23,7 +23,13 @@ if [[ -n "${GRADER:-}" ]]; then
 fi
 inspect eval "$work/evals/task.py" -T split=test ${grader[@]+"${grader[@]}"} --model mockllm/model \
   --log-dir "$work/logs" --display none
-$cli calibrate "$(ls "$work"/logs/*.eval)" --split test --eval-dir "$work/evals"
+shopt -s nullglob
+evals=("$work"/logs/*.eval)
+if [ "${#evals[@]}" -ne 1 ]; then
+  echo "Expected exactly one .eval log in $work/logs, found ${#evals[@]}" >&2
+  exit 1
+fi
+$cli calibrate "${evals[0]}" --split test --eval-dir "$work/evals"
 
 $cli harbor "$work/atif" --eval-dir "$work/evals" --env "$here/env" --out "$work/harbor-tasks"
 echo "Harbor tasks: $work/harbor-tasks"

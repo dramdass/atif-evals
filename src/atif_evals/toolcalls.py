@@ -214,11 +214,24 @@ def _has_process_substitution(part: str) -> bool:
 
 
 def _awk_read_only(args: list[str]) -> bool:
+    end_opts = False
     for x in args:
-        if x in {"-f", "-E", "-l"} or x.startswith(("-i", "--file", "--load", "--include")) or x == "inplace":
+        if x == "inplace":
             return False
         if re.search(r"\bsystem\s*\(|\bgetline\b|>>|(?<!\|)\|(?!\|)|>", x):
             return False
+        if not end_opts and x == "--":
+            end_opts = True
+            continue
+        if not end_opts and x.startswith("-") and len(x) > 1:
+            if x.startswith(("-f", "-E", "-l", "-i", "-W", "--file", "--exec", "--load", "--include")):
+                return False
+            if not x.startswith("--"):
+                for ch in x[1:]:
+                    if ch in ("f", "E", "l", "i", "W"):
+                        return False
+                    if ch in ("F", "v", "e"):
+                        break
     return True
 
 
@@ -309,33 +322,58 @@ def _sed_read_only(args: list[str]) -> bool:
             i += 1
             continue
         if not end_opts and x.startswith("-") and len(x) > 1:
-            if x in {"-f", "--file"} or x.startswith(("-i", "--in-place", "--file=", "-f")):
-                return False
-            if x in {"-e", "--expression"}:
-                if i + 1 >= len(args):
+            if x.startswith("--"):
+                if x in {"--file", "--in-place"} or x.startswith(("--in-place=", "--file=")):
                     return False
-                scripts.append(args[i + 1])
-                saw_expr_flag = True
-                i += 2
-                continue
-            if x.startswith("--expression="):
-                scripts.append(x.split("=", 1)[1])
-                saw_expr_flag = True
+                if x == "--expression":
+                    if i + 1 >= len(args):
+                        return False
+                    scripts.append(args[i + 1])
+                    saw_expr_flag = True
+                    i += 2
+                    continue
+                if x.startswith("--expression="):
+                    scripts.append(x.split("=", 1)[1])
+                    saw_expr_flag = True
+                    i += 1
+                    continue
+                if x not in {"--quiet", "--silent", "--regexp-extended", "--posix", "--separate", "--unbuffered", "--null-data"}:
+                    return False
                 i += 1
                 continue
-            if x.startswith("-e"):
-                scripts.append(x[2:])
-                saw_expr_flag = True
-                i += 1
-                continue
-            if not x.startswith("--") and any(ch in x[1:] for ch in ("i", "f")):
-                return False
-            i += 1
+            cluster = x[1:]
+            consumed_next = False
+            for k, ch in enumerate(cluster):
+                if ch in ("i", "f"):
+                    return False
+                if ch == "e":
+                    rest = cluster[k + 1:]
+                    if rest:
+                        scripts.append(rest)
+                    else:
+                        if i + 1 >= len(args):
+                            return False
+                        scripts.append(args[i + 1])
+                        consumed_next = True
+                    saw_expr_flag = True
+                    break
+            i += 2 if consumed_next else 1
             continue
         if not saw_expr_flag and not scripts:
             scripts.append(x)
         i += 1
     return bool(scripts) and all(_sed_expr_read_only(s) for s in scripts)
+
+
+def _sort_read_only(args: list[str]) -> bool:
+    for x in args:
+        if x == "--":
+            break
+        if x.startswith(("--output", "--compress-program")):
+            return False
+        if x.startswith("-") and not x.startswith("--") and len(x) > 1 and "o" in x[1:]:
+            return False
+    return True
 
 
 def _git_read_only(args: list[str]) -> bool:
@@ -441,10 +479,13 @@ def read_only(command: str) -> bool:
             return False
         head, args = _command_head(part)
         name = PurePosixPath(head).name if head else ""
-        if name == "find" and any(x in {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprintf"} for x in args):
+        if name == "find" and any(
+            x in {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}
+            for x in args
+        ):
             return False
-        if name == "sort" and any(x == "-o" or x.startswith("--output") for x in args):
-            return False
+        if name == "sort":
+            return _sort_read_only(args)
         if name == "awk":
             return _awk_read_only(args)
         if name == "sed":

@@ -105,3 +105,33 @@ def test_breakdown_given_another_mode(tmp_path):
     assert row(rows, "a", "no-calls")["n"] == 3 and row(rows, "a", "no-calls")["rate"] == 0.0
     assert not [r for r in rows if r["mode"] == "said-done"]
     assert not [r for r in rows if r["group"] == "b"]  # b never said done
+
+
+def test_breakdown_invalidates_calibration_on_mixed_or_missing_scorer_hash(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from atif_evals import atif
+
+    cal = tmp_path / "calibration.json"
+    cal.write_text(json.dumps({"grader_model": None, "modes": {"said-done": {"tpr": 0.9, "tnr": 0.9, "hash": "good"}}}))
+
+    def fake_log(hashes):
+        samples = [
+            SimpleNamespace(
+                id=f"s{i}",
+                metadata={"agent": "a", "task_id": f"t{i}", "reward": 0.0},
+                scores={"said-done": SimpleNamespace(value=1, metadata={"hash": h} if h is not None else {})},
+            )
+            for i, h in enumerate(hashes)
+        ]
+        return SimpleNamespace(eval=SimpleNamespace(model_roles={}), samples=samples)
+
+    # Consistent hash applies calibration.
+    monkeypatch.setattr(atif, "read_local_eval_log", lambda *a, **kw: fake_log(["good", "good"]))
+    r_ok = row(breakdown.breakdown("dummy.eval", cal), "a", "said-done")
+    assert r_ok["corrected"] is not None and r_ok["note"] == ""
+
+    # Mixed or missing hash invalidates calibration even if the last sample has the matching hash.
+    for bad_hashes in (["other", "good"], [None, "good"], ["good", None], ["good", ""]):
+        monkeypatch.setattr(atif, "read_local_eval_log", lambda *a, _h=bad_hashes, **kw: fake_log(_h))
+        r_bad = row(breakdown.breakdown("dummy.eval", cal), "a", "said-done")
+        assert r_bad["corrected"] is None and "hash" in r_bad["note"], bad_hashes
