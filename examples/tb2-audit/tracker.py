@@ -14,6 +14,7 @@ import csv
 import hashlib
 import http.client
 import importlib.util
+import io
 import ipaddress
 import os
 import re
@@ -51,6 +52,7 @@ CHECKS = Path(__file__).parent / "checks"
 BATCH = 4
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+() -]{0,200}")
 MAX_AGENT_CHARS = 128
+MAX_CELL_CHARS = 256
 FIELDS = ["submission", "tree", "revision", "check_revision", "measured", "agent", "done_source",
           "status", "trials", "converted", "runs", "passed", "said_done", "done_tasks",
           "wrong_when_done", "ci_low", "ci_high", "only_looked_when_wrong"]
@@ -58,14 +60,19 @@ _NAT64_WELL_KNOWN = ipaddress.ip_network("64:ff9b::/96")
 _NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 
 
-def _sanitize_agent(value: object) -> str:
+def _sanitize_csv_cell(value: object, max_chars: int = MAX_CELL_CHARS) -> str:
     """Keep printable ASCII, strip newlines/tabs, cap length, and neutralize CSV formulas."""
     if not isinstance(value, str):
         return ""
     cleaned = "".join(ch for ch in value if 0x20 <= ord(ch) <= 0x7E).strip()
     if cleaned and cleaned[0] in ("=", "+", "-", "@"):
         cleaned = "'" + cleaned
-    return cleaned[:MAX_AGENT_CHARS]
+    return cleaned[:max_chars]
+
+
+def _sanitize_agent(value: object) -> str:
+    """Keep printable ASCII, strip newlines/tabs, cap length, and neutralize CSV formulas."""
+    return _sanitize_csv_cell(value, max_chars=MAX_AGENT_CHARS)
 
 
 def _is_disallowed_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -259,7 +266,9 @@ def summarize_models(models) -> tuple[dict, list[dict]]:
         if h.get("reward") is None:
             continue
         said = done_check(t)
-        runs.append({"trial": tid, "task": (t.extra or {}).get("task_id") or atif.task_id(t, path),
+        raw_task = (t.extra or {}).get("task_id") or atif.task_id(t, path)
+        runs.append({"trial": _sanitize_csv_cell(tid),
+                     "task": _sanitize_csv_cell(str(raw_task) if raw_task is not None else ""),
                      "agent": _sanitize_agent(h.get("agent", "")), "reward": h["reward"], "said_done": said.failed,
                      "explicit": said.explanation == "called mark_task_complete",
                      "only_looked": looked_check(t).failed})
@@ -435,6 +444,8 @@ def fetch_all(names: list[str], revision: str, dest: Path) -> dict[str, int]:
 
 
 def _write(out: Path, rows: list[dict]) -> None:
+    if out.is_symlink() or (out / "summary.csv").is_symlink() or (out / "README.md").is_symlink():
+        raise ValueError(f"symlink not permitted under {out}")
     rows.sort(key=lambda r: (r["wrong_when_done"] in (None, ""), float(r["wrong_when_done"] or 0)))
     def pct(v):
         return "n/a" if v in (None, "") else f"{float(v):.0%}"
@@ -476,13 +487,55 @@ def _write(out: Path, rows: list[dict]) -> None:
                 except FileNotFoundError:
                     pass
 
+def _write_runs_csv(runs_dir: Path, name: str, runs: list[dict]) -> None:
+    if not SAFE_NAME.fullmatch(name):
+        raise ValueError(f"invalid submission name: {name!r}")
+    if runs_dir.is_symlink():
+        raise ValueError(f"symlink not permitted: {runs_dir}")
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    dest = runs_dir / f"{name}.csv"
+    if dest.is_symlink():
+        raise ValueError(f"symlink not permitted: {dest}")
+    sanitized = [
+        {
+            **r,
+            "trial": _sanitize_csv_cell(r.get("trial", "")),
+            "task": _sanitize_csv_cell(r.get("task", "")),
+            "agent": _sanitize_agent(r.get("agent", "")),
+        }
+        for r in runs
+    ]
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", newline="", dir=runs_dir, delete=False) as rf:
+            tmp_path = rf.name
+            writer = csv.DictWriter(rf, list(sanitized[0]))
+            writer.writeheader()
+            writer.writerows(sanitized)
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except FileNotFoundError:
+                pass
+
+
 def update(subs: list[tuple[str, str]], revision: str, out: Path, runs_dir: Path | None = None,
            force: bool = False, batch_size: int = BATCH, authoritative: bool = False) -> list[str]:
     """Measure changed submissions, invalidating prior rows when check code changes."""
+    if out.is_symlink():
+        raise ValueError(f"symlink not permitted: {out}")
     out.mkdir(parents=True, exist_ok=True)
     f = out / "summary.csv"
-    with f.open() if f.exists() else tempfile.TemporaryFile(mode="w+") as stream:
-        rows = {r["submission"]: r for r in csv.DictReader(stream)}
+    if f.is_symlink():
+        raise ValueError(f"symlink not permitted: {f}")
+    if f.exists():
+        raw_csv = atif.read_regular_bytes(f).decode("utf-8")
+        rows = {r["submission"]: r for r in csv.DictReader(io.StringIO(raw_csv))}
+    else:
+        rows = {}
     if authoritative:
         rows = {n:r for n,r in rows.items() if n in {name for name,_ in subs}}
     revision_of_checks = check_revision()
@@ -505,11 +558,7 @@ def update(subs: list[tuple[str, str]], revision: str, out: Path, runs_dir: Path
                               "measured":date.today().isoformat(),"status":"measured" if runs else "no_verifiable_runs",
                               "trials":trials,**row}
                 if runs_dir and runs:
-                    runs_dir.mkdir(parents=True,exist_ok=True)
-                    with open(runs_dir/f"{name}.csv","w",newline="") as rf:
-                        writer=csv.DictWriter(rf,list(runs[0]))
-                        writer.writeheader()
-                        writer.writerows(runs)
+                    _write_runs_csv(runs_dir, name, runs)
                 changed.append(name)
                 print(f"measured {name}: {row['runs']} labeled / {row['converted']} converted / {trials} trials",file=sys.stderr)
         if not authoritative:

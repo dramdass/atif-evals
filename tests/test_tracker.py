@@ -284,3 +284,77 @@ def test_tracker_https_opener_redirects_agent_csv_guard_and_ci_hardening(tmp_pat
     assert "shopt -s nullglob" in qs
     assert 'evals=("$work"/logs/*.eval)' in qs
     assert "$(ls " not in qs
+
+
+def test_tracker_runs_csv_sanitization_and_symlink_safe_atomic_io(tmp_path, monkeypatch):
+    import os
+    import pytest
+    from harbor.models.trajectories import Trajectory
+
+    t = tracker()
+
+    # 1. trial and task fields with CSV formula prefixes and control chars are sanitized in summarize_models & runs CSV.
+    evil_traj = Trajectory.model_validate({
+        "schema_version": "ATIF-v1.8",
+        "trajectory_id": "\t=HYPERLINK(\"https://evil\")\n",
+        "agent": {"name": "a", "version": "1"},
+        "extra": {
+            "task_id": "+cmd|' /C calc'!A0\r\n",
+            "harbor": {"reward": 1.0, "agent": "@SUM(1,2)"},
+        },
+        "steps": [
+            {"step_id": 1, "source": "user", "message": "do task"},
+            {"step_id": 2, "source": "agent", "message": "done"},
+        ],
+    })
+    _, runs = t.summarize_models([(tmp_path / "x.json", evil_traj)])
+    assert len(runs) == 1
+    assert runs[0]["trial"] == "'=HYPERLINK(\"https://evil\")"
+    assert runs[0]["task"] == "'+cmd|' /C calc'!A0"
+    assert runs[0]["agent"] == "'@SUM(1,2)"
+
+    runs_dir = tmp_path / "runs"
+    t._write_runs_csv(runs_dir, "Sub__1", [{
+        "trial": "-2+3\n",
+        "task": "=1+1\t",
+        "agent": "@evil",
+        "reward": 0.0,
+        "said_done": True,
+        "only_looked": False,
+    }])
+    [written_run] = list(csv.DictReader((runs_dir / "Sub__1.csv").open()))
+    assert written_run["trial"] == "'-2+3"
+    assert written_run["task"] == "'=1+1"
+    assert written_run["agent"] == "'@evil"
+
+    # 2. Symlink at runs_dir / f"{name}.csv" or runs_dir itself is rejected.
+    target = tmp_path / "victim.csv"
+    target.write_text("KEEP")
+    os.symlink(target, runs_dir / "Link__1.csv")
+    with pytest.raises(ValueError, match="symlink"):
+        t._write_runs_csv(runs_dir, "Link__1", runs)
+    assert target.read_text() == "KEEP"
+
+    sym_runs_dir = tmp_path / "sym_runs"
+    os.symlink(runs_dir, sym_runs_dir)
+    with pytest.raises(ValueError, match="symlink"):
+        t._write_runs_csv(sym_runs_dir, "Sub__2", runs)
+
+    # 3. Symlink or FIFO at summary.csv is rejected before reading/writing in update().
+    out_sym = tmp_path / "out_sym"
+    out_sym.mkdir()
+    os.symlink(target, out_sym / "summary.csv")
+    with pytest.raises(ValueError, match="symlink"):
+        t.update([], "rev1", out_sym)
+
+    out_dangling = tmp_path / "out_dangling"
+    out_dangling.mkdir()
+    os.symlink(tmp_path / "nonexistent.csv", out_dangling / "summary.csv")
+    with pytest.raises(ValueError, match="symlink"):
+        t.update([], "rev1", out_dangling)
+
+    out_fifo = tmp_path / "out_fifo"
+    out_fifo.mkdir()
+    os.mkfifo(out_fifo / "summary.csv")
+    with pytest.raises(t.atif.AtifError):
+        t.update([], "rev1", out_fifo)

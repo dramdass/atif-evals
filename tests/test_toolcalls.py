@@ -274,3 +274,216 @@ def test_read_only_blocks_sed_awk_sort_find_option_cluster_bypasses():
     ]:
         assert not toolcalls.read_only(bad_find), bad_find
     assert toolcalls.read_only("find . -name '*.py'")
+
+
+def test_shell_lexer_ansi_c_quotes_comments_background_and_redirections():
+    def has_edit(cmd):
+        tr = t(("Bash", {"command": cmd}, ""))
+        return bool(list(toolcalls.edits(tr)))
+
+    # 1. ANSI-C $'...' with escaped quote must not desync subsequent commands or substitutions.
+    for bad in [
+        r"echo $'\'' && rm -rf /app",
+        r"echo $'\'' && python3 evil.py",
+        r"echo $'\'' $(id)",
+        r"echo $'a\'b' > /app/out.py",
+        "echo $'line1\n<< EOF'\nrm -rf /app\nEOF",
+    ]:
+        assert not toolcalls.read_only(bad), bad
+    assert toolcalls.runs_code(r"echo $'\'' && python3 evil.py")
+    assert toolcalls.runs_code(r"env FOO=$'\'' python3 evil.py")
+    assert has_edit(r"echo $'a\'b' > /app/out.py")
+    assert has_edit(r"sed -Ei $'s/\'/x/' a.py")
+    assert toolcalls.read_only(r"echo $'$(literal)' && echo $'\''")
+    assert toolcalls.read_only(r"echo $'\\' && pwd")
+
+    # 2. Comments and multiline quotes must not trigger fake heredocs that swallow commands.
+    for fake_heredoc in [
+        "ls # << EOF\nrm -rf /app\nEOF",
+        "ls # << 'EOF'\npython3 evil.py\nEOF",
+        'echo "hello\n<< EOF"\nrm -rf /app\nEOF',
+        "echo 'hello\n<< EOF'\npython3 evil.py\nEOF",
+    ]:
+        assert not toolcalls.read_only(fake_heredoc), fake_heredoc
+    assert toolcalls.runs_code("ls # << 'EOF'\npython3 evil.py\nEOF")
+    assert toolcalls.runs_code("echo 'hello\n<< EOF'\npython3 evil.py\nEOF")
+    # Real heredocs still suppress body lines cleanly.
+    assert not toolcalls.runs_code("cat <<'EOF' # comment\npython3 fake.py\nEOF")
+    assert toolcalls.read_only("ls # > /app/not_a_redirect\npwd")
+
+    # 3. Single & background separator splits commands without breaking 2>&1, &>, >&, <&, >|.
+    assert not toolcalls.read_only("ls & rm -rf /app")
+    assert not toolcalls.read_only("ls&rm -rf /app")
+    assert toolcalls.runs_code("ls & python3 run.py")
+    assert toolcalls.read_only("ls 2>&1 | head -5")
+    assert toolcalls.read_only("ls 2>&- && cat <&3")
+    assert toolcalls.read_only("ls &>/dev/null")
+    assert toolcalls.read_only("echo hi >| /tmp/scratch.txt")
+
+    # 4. >|, &>, &>>, >& non-fd targets are classified as writes and edits.
+    for redir_write in [
+        "echo hi >| /app/out.py",
+        "echo hi &> /app/out.py",
+        "echo hi &>> /app/out.py",
+        "echo hi >& /app/out.py",
+        "echo hi >&/app/out.py",
+        'echo hi >& "1"',
+        "echo hi >& 1.txt",
+    ]:
+        assert not toolcalls.read_only(redir_write), redir_write
+        assert has_edit(redir_write), redir_write
+    assert not has_edit("ls 2>&1")
+    assert not has_edit("ls 2>&-")
+    assert not has_edit("ls &>/dev/null")
+    assert not has_edit("echo hi >& /tmp/ok.txt")
+
+
+def test_read_only_guards_xxd_uniq_rg_tree_pagers_sed_awk_sort():
+    # xxd and uniq: reject >1 positional arg (output file)
+    for bad in [
+        "xxd in.bin out.txt",
+        "xxd -r in.hex out.bin",
+        "xxd -c 16 in.bin out.txt",
+        "xxd - out.txt",
+        "xxd --unknown in.bin",
+        "uniq in.txt out.txt",
+        "uniq -c in.txt out.txt",
+        "uniq -f 1 in.txt out.txt",
+        "uniq - out.txt",
+        "uniq --unknown in.txt",
+        # rg preprocessor execution flags
+        "rg --pre sh pattern file.txt",
+        "rg --pre=sh pattern file.txt",
+        "rg --pre-glob '*.txt' pattern",
+        "rg --pre-glob=*.txt pattern",
+        "rg --prex=sh pattern",
+        # tree output flags
+        "tree -o out.txt",
+        "tree -oout.txt",
+        "tree -ao out.txt",
+        "tree --output out.txt",
+        "tree --output=out.txt",
+        "tree --out=out.txt",
+        # less / more log-file flags
+        "less -o log.txt a.txt",
+        "less -O log.txt a.txt",
+        "less -No log.txt a.txt",
+        "less -NOlog.txt a.txt",
+        "less --log-file=log.txt a.txt",
+        "less --LOG-FILE log.txt a.txt",
+        "less --log=log.txt a.txt",
+        "more -o log.txt a.txt",
+        "more --log-file=log.txt a.txt",
+        # sed unknown short flags, -l consuming next arg, bracket exprs, address-only scripts
+        "sed -l 80 '1e id' a.txt",
+        "sed -c '1p' a.txt",
+        "sed '80' a.txt",
+        "sed '1,5p; 80' a.txt",
+        "sed '/foo/' a.txt",
+        "sed '' a.txt",
+        "sed 's/[/]p/x/e' a.txt",
+        "sed 's/[[:alpha:]/]/x/e' a.txt",
+        "sed '/[/]/e id' a.txt",
+        # awk @include/@load, -o/-p/-d, abbreviated GNU long options
+        "awk '@include \"evil.awk\"' a.txt",
+        "awk '@load \"filefuncs\" BEGIN{}' a.txt",
+        "awk -e '@include\"evil.awk\"' a.txt",
+        "awk -o out.txt '{print}' a.txt",
+        "awk -oout.txt '{print}' a.txt",
+        "awk -p prof.out '{print}' a.txt",
+        "awk -d vars.out '{print}' a.txt",
+        "awk -Po out.txt '{print}' a.txt",
+        "awk --fi=evil.awk a.txt",
+        "awk --lo=ext '{print}' a.txt",
+        "awk --in=inplace '{print}' a.txt",
+        "awk --ex=evil.awk a.txt",
+        "awk --pretty-print=out '{print}' a.txt",
+        # sort abbreviated GNU long options and unknown options
+        "sort --out=out.txt a.txt",
+        "sort --comp=sh a.txt",
+        "sort --o=out.txt a.txt",
+        "sort --unknown a.txt",
+        # env unsafe flags
+        "env -S 'rm -rf /app'",
+        "env --split-string='id'",
+    ]:
+        assert not toolcalls.read_only(bad), bad
+
+    for good in [
+        "xxd -c 16 -l 64 in.bin",
+        "xxd -r in.hex",
+        "uniq -c -f 1 in.txt",
+        "rg --files src/",
+        "rg -- --pre a.txt",
+        "tree -L 2 -P '*foo*'",
+        "tree -I '*o*' src/",
+        "less -R -N a.txt",
+        "less -pfoo a.txt",
+        "more a.txt",
+        "sed -l 80 '1,5p' a.txt",
+        "sed -l80 '1p' a.txt",
+        "sed 's/[/]/_/g' a.txt",
+        "sed -n '/[[:digit:]/]/p' a.txt",
+        "awk --field-separator=: '{print $1}' a.txt",
+        "awk --assign=k=1 '{print k}' a.txt",
+        "sort --unique --reverse --key=2,2 a.txt",
+        "sort -to a.txt",
+        "env",
+        "env -u FOO",
+        "env -u FOO ls -la",
+    ]:
+        assert toolcalls.read_only(good), good
+
+
+def test_edits_and_runs_code_wrapper_unwrapping_and_inplace_flags():
+    def has_edit(cmd):
+        tr = t(("Bash", {"command": cmd}, ""))
+        return bool(list(toolcalls.edits(tr)))
+
+    for edit_cmd in [
+        "sed -Ei 's/a/b/' a.py",
+        "sed --in-place 's/a/b/' a.py",
+        "sed --in-place=.bak 's/a/b/' a.py",
+        "perl -i -pe 's/a/b/' a.py",
+        "perl -i.bak -p -e 's/a/b/' a.py",
+        "awk -i inplace '{print}' a.txt",
+        "awk --include=inplace '{print}' a.txt",
+        "awk --in=inplace '{print}' a.txt",
+        "sort -o out.txt a.txt",
+        "sort -uo out.txt a.txt",
+        "sort --output=out.txt a.txt",
+        "sort --out=out.txt a.txt",
+        "/bin/mv a.py b.py",
+        "env -u FOO -C /app mv a.py b.py",
+        "env -C /app cp x.py y.py",
+        "env -u BAR patch -p1 < fix.diff",
+        "timeout 30 sed -Ei 's/a/b/' a.py",
+        "nohup env -u X tee out.txt",
+    ]:
+        assert has_edit(edit_cmd), edit_cmd
+
+    for non_edit in [
+        "sed -es/a/i/g a.py",
+        "awk -Finfo '{print $1}' a.txt",
+        "sort -to a.txt",
+        "sort -- -ofile",
+        "perl -e 'print 1'",
+    ]:
+        assert not has_edit(non_edit), non_edit
+
+    for run_cmd in [
+        "env -u VIRTUAL_ENV -C /app python3 -m pytest",
+        "timeout 30 pytest -q",
+        "timeout -s KILL --foreground 10s /usr/bin/python3 app.py",
+        "nohup python3 server.py",
+        "nice -n 10 cargo test",
+        "nice -5 make test",
+        "stdbuf -oL -eL python3 train.py",
+        "env -u FOO -C /app timeout 60 nohup nice -n 5 stdbuf -oL python3 main.py",
+        "command -p python3 test.py",
+        "time -p pytest -q",
+    ]:
+        assert toolcalls.runs_code(run_cmd), run_cmd
+    # Transparent runners are not treated as read-only.
+    assert not toolcalls.read_only("nohup ls")
+    assert not toolcalls.read_only("timeout 10 ls")
