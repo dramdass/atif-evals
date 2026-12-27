@@ -37,7 +37,14 @@ Find where the project's agent runs are, and convert them into `atif/`:
 ```bash
 atif-evals convert <file> --from <format> --out atif [--task-id <id>]
 atif-evals validate atif
+atif-evals audit atif
 ```
+
+`audit` runs eight built-in deterministic checks (including post-edit
+verification, test or verifier tampering, hidden path probes, unverified pass
+claims, and action loops) and reports `pass@k`, `pass^k`, and task consistency
+when verifier rewards exist. Pass `--fail-on <check>` to exit with code 2 in
+CI when a check flags a run.
 
 Pass `--task-id` when the source knows which task a run attempted. Runs of
 the same task then share one split: train (15%, for examples in prompts), dev

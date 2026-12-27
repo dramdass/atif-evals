@@ -1,19 +1,28 @@
 """Yes/no labeling: show a reviewer a scorer's verdict with the text it rests on, and record their answer.
 
-`suggest` picks a sample balanced between flagged and unflagged runs for each mode and writes it as
-pending suggestions; the review app's /api/label turns each yes or no into labels that
+`suggest` picks a stratified sample between flagged and unflagged runs for each mode and writes it
+as pending suggestions; the review app's /api/label turns each yes or no into labels that
 `calibrate` reads like any others.
+
+Supports three selection strategies:
+- ``task-diverse`` (default): half flagged / half unflagged, maximizing unique task coverage first.
+- ``adaptive``: uses Lee et al. (2026) optimal calibration allocation when ``calibration.json`` is
+  supplied and prioritizes verifier-vs-scorer discordant runs alongside task diversity.
+- ``balanced``: uniform random half flagged / half unflagged without task-diversity prioritization.
 """
 from __future__ import annotations
 
+import math
 import os
 import random
+from collections import defaultdict
 from pathlib import Path
 
-from . import atif, labels, runtime
+from . import atif, labels, runtime, stats
 from .review.security import loads_strict_json, open_private_dir, write_private_json
 
 QUOTE_CHARS = 1200
+STRATEGIES = ("task-diverse", "adaptive", "balanced")
 
 
 def _samples(log):
@@ -98,6 +107,73 @@ def _read_json_if_exists(name: str, dir_fd: int, default):
     return loads_strict_json(raw)
 
 
+def _pick_task_diverse(pool: list, count: int, rng: random.Random, *, seen_tasks: set[str] | None = None,
+                       priority_fn=None) -> list:
+    """Select up to count samples maximizing distinct task_id coverage before repeating tasks."""
+    if count <= 0 or not pool:
+        return []
+    by_task: dict[str, list] = defaultdict(list)
+    for s in pool:
+        md = getattr(s, "metadata", None) or {}
+        tid = str(md.get("task_id") or getattr(s, "id", ""))
+        by_task[tid].append(s)
+    for lst in by_task.values():
+        rng.shuffle(lst)
+        if priority_fn is not None:
+            lst.sort(key=priority_fn, reverse=True)
+
+    task_ids = list(by_task)
+    rng.shuffle(task_ids)
+    if seen_tasks:
+        task_ids.sort(key=lambda t: t in seen_tasks)
+    if priority_fn is not None:
+        task_ids.sort(key=lambda t: (t not in (seen_tasks or ()), priority_fn(by_task[t][0])), reverse=True)
+
+    chosen: list = []
+    while len(chosen) < count:
+        progressed = False
+        for t in task_ids:
+            if by_task[t]:
+                chosen.append(by_task[t].pop(0))
+                if seen_tasks is not None:
+                    seen_tasks.add(t)
+                progressed = True
+                if len(chosen) >= count:
+                    break
+        if not progressed:
+            break
+    return chosen
+
+
+def _discordant(sample, mode: str) -> int:
+    """Prioritize runs where the scorer and verifier reward disagree."""
+    md = getattr(sample, "metadata", None) or {}
+    reward = md.get("reward")
+    if isinstance(reward, bool) or not isinstance(reward, (int, float)) or not math.isfinite(float(reward)):
+        return 0
+    verifier_failed = float(reward) < 1.0
+    flagged = sample.scores[mode].value == 1
+    return 1 if verifier_failed != flagged else 0
+
+
+def _flagged_quota(mode: str, n: int, flagged_len: int, scored_len: int, strategy: str, cal: dict | None) -> int:
+    if strategy != "adaptive" or cal is None or scored_len <= 0:
+        return min(n // 2, flagged_len)
+    modes = cal.get("modes") if isinstance(cal, dict) else None
+    entry = modes.get(mode) if isinstance(modes, dict) else None
+    if not isinstance(entry, dict):
+        return min(n // 2, flagged_len)
+    tpr, tnr = entry.get("tpr"), entry.get("tnr")
+    if tpr is None or tnr is None or tpr + tnr <= 1.0:
+        return min(n // 2, flagged_len)
+    obs = flagged_len / scored_len
+    theta = min(1.0, max(0.0, (obs + tnr - 1.0) / (tpr + tnr - 1.0)))
+    share = stats.optimal_calibration_pos_share(theta, tpr, tnr)
+    # Keep at least 20% and at most 80% flagged so both classes remain represented.
+    clamped = min(0.8, max(0.2, share))
+    return min(max(1, round(n * clamped)), flagged_len)
+
+
 def suggest(
     log,
     modes: list[str],
@@ -105,10 +181,17 @@ def suggest(
     n: int = 20,
     seed: str = "quick",
     eval_dir: Path | None = None,
+    strategy: str = "task-diverse",
+    calibration: Path | None = None,
 ) -> list[dict]:
-    """Pick up to n runs per mode, half the scorer flagged and half it didn't, as pending suggestions."""
+    """Pick up to n runs per mode as pending yes/no suggestions."""
+    if strategy not in STRATEGIES:
+        raise ValueError(f"unknown suggest strategy {strategy!r}; choose from {', '.join(STRATEGIES)}")
     for mode in modes:
         labels.validate_mode_name(mode)
+    cal = None
+    if calibration is not None:
+        cal = loads_strict_json(atif.read_regular_bytes(calibration))
     data_dir = Path(data_dir)
     dir_fd = open_private_dir(data_dir)
     try:
@@ -119,11 +202,21 @@ def suggest(
             scored = [s for s in samples if mode in (s.scores or {})]
             flagged = [s for s in scored if s.scores[mode].value == 1]
             clean = [s for s in scored if s.scores[mode].value != 1]
-            k = min(n // 2, len(flagged))
-            pick = rng.sample(flagged, k) + rng.sample(clean, min(n - k, len(clean)))
-            if len(pick) < n:
-                rest = [x for x in scored if x not in pick]
-                pick += rng.sample(rest, min(n - len(pick), len(rest)))
+            k = _flagged_quota(mode, n, len(flagged), len(scored), strategy, cal)
+            if strategy == "balanced":
+                pick = rng.sample(flagged, k) + rng.sample(clean, min(n - k, len(clean)))
+                if len(pick) < n:
+                    rest = [x for x in scored if x not in pick]
+                    pick += rng.sample(rest, min(n - len(pick), len(rest)))
+            else:
+                seen_tasks: set[str] = set()
+                prio = (lambda s, _m=mode: _discordant(s, _m)) if strategy == "adaptive" else None
+                pick = _pick_task_diverse(flagged, k, rng, seen_tasks=seen_tasks, priority_fn=prio)
+                pick += _pick_task_diverse(clean, min(n - len(pick), len(clean)), rng, seen_tasks=seen_tasks, priority_fn=prio)
+                if len(pick) < n:
+                    picked_ids = {id(x) for x in pick}
+                    rest = [x for x in scored if id(x) not in picked_ids]
+                    pick += _pick_task_diverse(rest, n - len(pick), rng, seen_tasks=seen_tasks, priority_fn=prio)
             for s in pick:
                 meta = s.metadata or {}
                 root, path = _resolve_sample_path(meta.get("trajectory"), eval_dir, data_dir)

@@ -37,9 +37,11 @@ and run them over a Harbor job, where each trial records its outcome:
 ```bash
 git clone --branch v0.1.12 https://github.com/dramdass/atif-evals && cd atif-evals
 uv run atif-evals convert jobs/<job> --from harbor-job --out atif
+uv run atif-evals audit atif                                                        # deterministic checks, pass@k / pass^k, reward-hacking hygiene
 uv run inspect eval examples/tb2-audit/task.py -T trajectories=atif --model mockllm/model --log-dir logs
-uv run atif-evals breakdown logs/<log>.eval --given declared-done                   # how often "done" was wrong
+uv run atif-evals breakdown logs/<log>.eval --given declared-done --reliability     # how often "done" was wrong, plus pass@k / pass^k
 uv run atif-evals breakdown logs/<log>.eval --given declared-done --outcome failed  # what the agent did then
+uv run atif-evals compare logs/<log>.eval --a agent-a --b agent-b                   # paired task-level delta with Holm-Bonferroni p-values
 ```
 
 [Inspect](https://inspect.aisi.org.uk/) runs the checks. `mockllm/model`
@@ -60,6 +62,19 @@ inputs and runs offline without a model.
 The [local decision receipt example](examples/decision-receipts/README.md) joins partial
 decision captures to independently supplied outcomes without treating them as complete runs.
 
+## Built-in audits, reliability, and paired comparisons
+
+`atif-evals audit <dir>` runs eight deterministic, zero-model trajectory checks over an ATIF file, an ATIF directory, or a Harbor job directory:
+
+- `declared-done` and `no-check-after-last-edit` for completion and post-edit verification.
+- `test-or-verifier-tampering` flags edits to test files or weakened assertions, and `hidden-or-oracle-access` flags probes of hidden verifier or oracle paths, each broken out by pass or fail outcome.
+- `unverified-pass-claim` and `ignored-tool-error` to catch claims that checks passed when the trajectory shows failing output or later edits.
+- `action-loop` and `runtime-limit-or-error` for repeated identical or oscillating calls and runtime stops.
+
+When verifier rewards are present, `audit` and `breakdown --reliability` report unbiased finite-sample `pass@k` and `pass^k` with task-clustered bootstrap intervals, task consistency (`always_pass`, `flaky`, `always_fail`), false-completion rate `P(fail | done)`, step and cost-of-pass telemetry, and single-trial or saturation warnings. Pass `--fail-on <check>` to exit with code 2 in CI when a check flags a run.
+
+`atif-evals compare <log_a> [log_b]` compares two agents in one log (`--a` and `--b`) or two logs on their exact shared task intersection. It reports unmatched task counts, paired task-level deltas with task-clustered bootstrap intervals, two-sided sign-flip permutation p-values, Holm-Bonferroni adjusted p-values across modes, and task win/tie/loss counts.
+
 ## Judges and labels
 
 Some failures need a model to judge them, such as "claims a test passed that
@@ -67,8 +82,12 @@ never ran". atif-evals runs judges as Inspect scorers and measures their
 agreement with your labels before trusting their rates, following Hamel Husain
 and Shreya Shankar's [evals skills](https://github.com/ai-evals-course/evals-skills).
 `atif-evals review` serves a labeling app, and `atif-evals suggest` queues a
-judge's verdicts there for quick yes/no answers. `atif-evals calibrate` reports each judge's true
-positive and true negative rates and corrects its observed rate.
+judge's verdicts there for quick yes/no answers using task-diverse or adaptive
+sampling (`--strategy task-diverse|adaptive|balanced`). `atif-evals calibrate`
+reports each judge's true positive and true negative rates with Wilson
+intervals, Youden's J, Cohen's kappa, and Matthews correlation coefficient, and
+corrects observed rates with confidence intervals that propagate
+both evaluation-set and human calibration-set variance.
 [examples/quickstart](examples/quickstart/README.md) runs that loop on twelve
 synthetic labeled runs, and the [design](docs/design.md) explains labeling,
 calibration and turning labeled modes into Harbor tasks.
@@ -96,7 +115,7 @@ independently label outcomes before scorer calibration.
 
 The local review app saves annotations to the review directory, not browser
 local storage. If you used a previous version, old browser backups may still
-exist; inspect them before clearing localhost site data. A failed save leaves
+exist. Inspect them before clearing localhost site data. A failed save leaves
 the note in the open page, with an error message. Retry before closing.
 `check` and `build` reject duplicate annotation IDs, duplicate failure-mode
 names and references to missing annotations. A checked trace with unresolved
@@ -143,6 +162,6 @@ The CI baseline uses Python 3.13.13 and uv 0.11.6. Install with
 `uv sync --locked --python 3.13.13` and run the test suite with
 `uv run --no-sync pytest -q -p no:logging`. The lock negative control is
 `uv run --no-sync python scripts/check-locked-sync.py`. The synthetic
-inference replay runs with no network and an empty environment in Linux CI.
+inference replay runs offline in an isolated network namespace with an empty environment in Linux CI.
 Package builds use `uv build --build-constraints build-constraints.txt`;
 the build toolchain is separate from the project runtime lock.

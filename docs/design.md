@@ -165,13 +165,29 @@ goes to that model's provider, so judge only traces you may send there.
 
 `atif-evals calibrate <log> --split dev|test` compares an Inspect eval log
 with the labels and reports each scorer's true positive and true negative
-rates with their counts. The test run writes `calibration.json`, which records the grader model, a hash
-of each prompt or check, and the atif-evals version. When the task
-later scores unlabeled trajectories, it reports each mode's observed rate and,
-from `calibration.json`, the rate corrected for scorer error,
-`(observed + TNR - 1) / (TPR + TNR - 1)`, clipped to 0 to 1. It omits the
-corrected rate when the model or a hash differs from `calibration.json`, and
-for a scorer no better than chance, where TPR + TNR is at most 1.
+rates with Wilson 95% confidence intervals, Youden's J, Cohen's kappa, Matthews
+correlation coefficient, and class counts. The test run writes `calibration.json`,
+which records the grader model, a hash of each prompt or check, sample and task
+counts, and the atif-evals version. When the task later scores unlabeled
+trajectories (or when `breakdown` or `report` applies `calibration.json`), it
+reports each mode's observed rate and, from `calibration.json`, the Rogan-Gladen
+corrected rate, `(observed + TNR - 1) / (TPR + TNR - 1)`, clipped to 0 to 1,
+along with a dual-uncertainty 95% confidence interval that combines
+task-clustered evaluation variance and finite calibration-set TPR/TNR variance
+(following Lee et al., arXiv:2511.21140) and reports the optimal positive
+calibration share for shrinking that interval. It omits the corrected rate when
+the model or a hash differs from `calibration.json`, and for a scorer no better
+than chance, where TPR + TNR is at most 1.
+
+`atif-evals audit <dir>` runs eight built-in deterministic trajectory checks
+(completion, post-edit verification, test or verifier tampering, hidden or
+oracle path access, unverified pass claims, action loops, ignored tool errors,
+and runtime limits) and pairs them with unbiased finite-sample `pass@k` and
+`pass^k` estimators, task consistency counts, false-completion rates, and step
+and cost-of-pass telemetry. `atif-evals compare <log_a> [log_b]` compares two
+agents or two logs on their shared task intersection with paired task-clustered
+bootstrap intervals, sign-flip permutation p-values, and Holm-Bonferroni
+adjustment across modes.
 
 ## Benchmarks
 

@@ -199,15 +199,39 @@ def _calibrate(sub):
     p.add_argument("log", type=Path, help="Inspect eval log")
     p.add_argument("--split", required=True, choices=["train", "dev", "test", "all", "unlabeled"])
     p.add_argument("--eval-dir", type=Path, default=Path("evals/atif"), help="the build output")
+    p.add_argument("--json", dest="as_json", action="store_true", help="emit machine-readable JSON")
 
     def run(a):
+        import json
+        from dataclasses import asdict
         from . import calibrate
         if a.split == "unlabeled":
-            for m, v in calibrate.unlabeled_rates(a.log, a.eval_dir / "calibration.json").items():
-                c = "n/a" if v["corrected"] is None else f"{v['corrected']:.3f}"
-                print(f"{m:<40} n={v['n']:<5} observed={v['observed']:.3f} corrected={c} {v['note']}")
+            res = calibrate.unlabeled_rates(a.log, a.eval_dir / "calibration.json")
+            if a.as_json:
+                print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
+                return 0
+            for m, v in res.items():
+                obs_lo, obs_hi = v["observed_ci"]
+                if v["corrected"] is None:
+                    c_s = "n/a"
+                elif v.get("corrected_ci") is not None:
+                    c_lo, c_hi = v["corrected_ci"]
+                    c_s = f"{v['corrected']:.3f} ({c_lo:.2f}-{c_hi:.2f})"
+                else:
+                    c_s = f"{v['corrected']:.3f}"
+                extra = v["note"]
+                if not extra and v.get("optimal_pos_share") is not None:
+                    extra = f"target_cal_pos={v['optimal_pos_share']:.0%}"
+                print(
+                    f"{m:<36} n={v['n']:<5} observed={v['observed']:.3f} ({obs_lo:.2f}-{obs_hi:.2f}) "
+                    f"corrected={c_s} {extra}".rstrip()
+                )
             return 0
-        calibrate.print_rates(calibrate.calibrate(a.log, a.eval_dir, a.split))
+        res = calibrate.calibrate(a.log, a.eval_dir, a.split)
+        if a.as_json:
+            print(json.dumps({m: asdict(v) for m, v in sorted(res.items())}, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        calibrate.print_rates(res)
         return 0
     p.set_defaults(run=run)
 
@@ -221,10 +245,82 @@ def _breakdown(sub):
     p.add_argument("--outcome", choices=["all", "failed", "passed"], default="all",
                    help="only runs the verifier failed or passed")
     p.add_argument("--given", metavar="MODE", help="only runs where this mode was flagged")
+    p.add_argument("--reliability", action="store_true", help="include pass@k, pass^k and task consistency summary")
+    p.add_argument("--json", dest="as_json", action="store_true", help="emit machine-readable JSON")
 
     def run(a):
-        from .breakdown import breakdown, format_rows
-        print(format_rows(breakdown(a.log, a.eval_dir / "calibration.json", by=a.by, outcome=a.outcome, given=a.given)))
+        import json
+        from .breakdown import breakdown, format_reliability, format_rows, reliability_by_group
+        rows = breakdown(a.log, a.eval_dir / "calibration.json", by=a.by, outcome=a.outcome, given=a.given)
+        rel = reliability_by_group(a.log, by=a.by) if a.reliability else None
+        if a.as_json:
+            payload = {"rows": rows, **({"reliability": rel} if rel is not None else {})}
+            print(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False))
+            return 0
+        print(format_rows(rows))
+        if rel is not None:
+            print()
+            print(format_reliability(rel))
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("audit")
+def _audit(sub):
+    from .audits import BUILTIN_CHECKS
+
+    p = sub.add_parser("audit", help="run deterministic verification, reliability and reward-hacking audits on ATIF runs")
+    p.add_argument("src", type=Path, help="ATIF file, ATIF directory, or Harbor job directory")
+    p.add_argument("--check", action="append", choices=sorted(BUILTIN_CHECKS),
+                   help="limit to specific built-in check(s); default runs all")
+    p.add_argument("--fail-on", action="append", choices=sorted(BUILTIN_CHECKS),
+                   help="exit 2 if any listed check flags >=1 run")
+    p.add_argument("--json", dest="as_json", action="store_true", help="emit machine-readable JSON")
+
+    def run(a):
+        import json
+        from .audits import audit, format_audit
+        try:
+            doc = audit(a.src, checks=a.check)
+        except (atif.AtifError, ValueError) as e:
+            print(e, file=sys.stderr)
+            return 1
+        if a.as_json:
+            print(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(format_audit(doc))
+        if a.fail_on:
+            for agent_data in doc["agents"].values():
+                for name in a.fail_on:
+                    if agent_data["checks"].get(name, {}).get("flagged", 0) > 0:
+                        return 2
+        return 0
+    p.set_defaults(run=run)
+
+
+@command("compare")
+def _compare(sub):
+    p = sub.add_parser("compare", help="paired task-clustered comparison between two agents or two Inspect logs")
+    p.add_argument("log_a", type=Path, help="baseline Inspect eval log")
+    p.add_argument("log_b", type=Path, nargs="?", default=None, help="optional candidate Inspect eval log")
+    p.add_argument("--a", dest="group_a", help="baseline group name (required when comparing within one log)")
+    p.add_argument("--b", dest="group_b", help="candidate group name (required when comparing within one log)")
+    p.add_argument("--by", default="agent", help="sample metadata field naming groups")
+    p.add_argument("--given", metavar="MODE", help="condition on runs where MODE was flagged")
+    p.add_argument("--json", dest="as_json", action="store_true", help="emit machine-readable JSON")
+
+    def run(a):
+        import json
+        from .compare import compare_logs, format_comparison
+        try:
+            doc = compare_logs(a.log_a, a.log_b, group_a=a.group_a, group_b=a.group_b, by=a.by, given=a.given)
+        except (atif.AtifError, ValueError) as e:
+            print(e, file=sys.stderr)
+            return 1
+        if a.as_json:
+            print(json.dumps(doc, indent=2, sort_keys=True, allow_nan=False))
+        else:
+            print(format_comparison(doc))
         return 0
     p.set_defaults(run=run)
 
@@ -272,9 +368,14 @@ def _report(sub):
     p = sub.add_parser("report", help="observed and corrected failure rates per agent for a Harbor job")
     p.add_argument("job_dir", type=Path)
     p.add_argument("--calibration", type=Path, default=Path("evals/atif/calibration.json"))
+    p.add_argument("--json", dest="as_json", action="store_true", help="emit machine-readable JSON")
 
     def run(a):
-        from .report import report
+        import json
+        from .report import report, report_data
+        if a.as_json:
+            print(json.dumps(report_data(a.job_dir, a.calibration), indent=2, sort_keys=True, allow_nan=False))
+            return 0
         print(report(a.job_dir, a.calibration))
         return 0
     p.set_defaults(run=run)
@@ -282,17 +383,24 @@ def _report(sub):
 
 @command("suggest")
 def _suggest(sub):
+    from .quick import STRATEGIES
+
     p = sub.add_parser("suggest", help="queue a scorer's verdicts for yes/no labeling in the review app")
     p.add_argument("log", type=Path, help="Inspect eval log")
     p.add_argument("--mode", action="append", required=True, help="repeat for several modes")
     p.add_argument("--data", type=Path, default=Path("error_discovery_data"))
     p.add_argument("--eval-dir", type=Path, default=None, help="benchmark directory for resolving relative trajectory paths")
-    p.add_argument("-n", type=int, default=20, help="runs per mode, half flagged and half not")
+    p.add_argument("-n", type=int, default=20, help="runs per mode to queue")
+    p.add_argument("--strategy", choices=STRATEGIES, default="task-diverse",
+                   help="sampling strategy: task-diverse (default), adaptive (Lee et al.), or balanced")
+    p.add_argument("--calibration", type=Path, default=None,
+                   help="optional calibration.json for adaptive allocation")
 
     def run(a):
         from .quick import suggest
         try:
-            out = suggest(a.log, a.mode, a.data, a.n, eval_dir=a.eval_dir)
+            out = suggest(a.log, a.mode, a.data, a.n, eval_dir=a.eval_dir,
+                          strategy=a.strategy, calibration=a.calibration)
         except (atif.AtifError, ValueError) as e:
             print(e, file=sys.stderr)
             return 1

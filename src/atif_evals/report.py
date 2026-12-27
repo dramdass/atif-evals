@@ -6,7 +6,7 @@ import os
 from collections import defaultdict
 from pathlib import Path
 
-from . import atif
+from . import atif, stats
 from .calibrate import _grader, calibration_for, corrected
 
 
@@ -41,6 +41,26 @@ def _agent(trial_fd: int, trial_name: str) -> str:
     return trial_name
 
 
+def _task_id(trial_fd: int, trial_name: str) -> str:
+    res = _read_optional_json("result.json", trial_fd)
+    if res is not None:
+        for key in ("task_name", "task_id"):
+            val = res.get(key)
+            if isinstance(val, str) and val:
+                return val
+    cfg = _read_optional_json("config.json", trial_fd)
+    if cfg is not None:
+        task = cfg.get("task")
+        if isinstance(task, dict):
+            for key in ("name", "path"):
+                val = task.get(key)
+                if isinstance(val, str) and val:
+                    return Path(val).name
+        elif isinstance(task, str) and task:
+            return Path(task).name
+    return trial_name.split("__")[0] if "__" in trial_name else trial_name
+
+
 def _trial_provenance(verifier_fd: int) -> tuple[dict[str, str | None], str | None] | None:
     try:
         logs_fd = atif.open_dir_nofollow("logs", dir_fd=verifier_fd)
@@ -68,11 +88,12 @@ def _trial_provenance(verifier_fd: int) -> tuple[dict[str, str | None], str | No
     return hashes, grader
 
 
-def report(job_dir: Path, calibration: Path) -> str:
+def report_data(job_dir: Path, calibration: Path, *, n_boot: int = 1000, seed: int = 0) -> list[dict]:
+    """Structured per-agent, per-mode report with task-clustered & dual-uncertainty CIs."""
     cal = atif.loads_strict_json(atif.read_regular_bytes(calibration))
     if not isinstance(cal, dict) or not isinstance(cal.get("modes"), dict):
         raise ValueError("calibration.json must contain a modes object")
-    rewards: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
+    rewards_by_task: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     provenances: dict[tuple[str, str], set[tuple[str, str | None] | None]] = defaultdict(set)
     job_fd = atif.open_dir_nofollow(Path(job_dir))
     try:
@@ -99,11 +120,12 @@ def report(job_dir: Path, calibration: Path) -> str:
                     if not isinstance(reward_doc, dict):
                         raise ValueError("reward.json must contain an object")
                     agent = _agent(trial_fd, trial_name)
+                    task = _task_id(trial_fd, trial_name)
                     prov = _trial_provenance(verifier_fd)
                     for mode, v in reward_doc.items():
                         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(float(v)):
                             raise ValueError(f"invalid reward value for mode {mode!r}")
-                        rewards[agent][mode].append(int(v))
+                        rewards_by_task[(agent, mode)][task].append(int(v))
                         if prov is not None:
                             hashes, grader = prov
                             digest = hashes.get(mode)
@@ -116,19 +138,59 @@ def report(job_dir: Path, calibration: Path) -> str:
                 os.close(trial_fd)
     finally:
         os.close(job_fd)
-    lines = [f"{'agent':<32} {'mode':<32} {'n':>4} {'observed':>9} {'corrected':>9}"]
-    for agent in sorted(rewards):
-        for mode in sorted(rewards[agent]):
-            v = rewards[agent][mode]
-            obs = sum(v) / len(v)
-            seen = provenances[(agent, mode)]
-            corr = None
-            if len(seen) == 1:
-                only = next(iter(seen))
-                if only is not None:
-                    digest, grader = only
-                    c, _ = calibration_for(cal, mode, digest, grader)
-                    if c is not None:
-                        corr = corrected(obs, c["tpr"], c["tnr"])
-            lines.append(f"{agent:<32} {mode:<32} {len(v):>4} {obs:>9.3f} {'n/a' if corr is None else f'{corr:.3f}':>9}")
+
+    rows: list[dict] = []
+    for agent, mode in sorted(rewards_by_task):
+        by_task = rewards_by_task[(agent, mode)]
+        n = sum(len(v) for v in by_task.values())
+        obs = sum(sum(v) for v in by_task.values()) / n
+        obs_ci = stats.clustered_bootstrap_ci(by_task, n_boot=n_boot, seed=seed)
+        seen = provenances[(agent, mode)]
+        corr = None
+        corr_ci = None
+        dual = False
+        if len(seen) == 1:
+            only = next(iter(seen))
+            if only is not None:
+                digest, grader = only
+                c, _ = calibration_for(cal, mode, digest, grader)
+                if c is not None:
+                    corr = corrected(obs, c.get("tpr"), c.get("tnr"))
+                    rg = stats.rogan_gladen_ci(
+                        obs,
+                        c.get("tpr"),
+                        c.get("tnr"),
+                        n_eval=n,
+                        n_pos=c.get("n_pos"),
+                        n_neg=c.get("n_neg"),
+                        eval_variance=stats.clustered_rate_variance(by_task),
+                    )
+                    if rg is not None:
+                        corr_ci = rg["ci"]
+                        dual = rg["dual_uncertainty"]
+        rows.append({
+            "agent": agent,
+            "mode": mode,
+            "n": n,
+            "tasks": len(by_task),
+            "observed": obs,
+            "observed_ci": obs_ci,
+            "corrected": corr,
+            "corrected_ci": corr_ci,
+            "dual_uncertainty": dual,
+        })
+    return rows
+
+
+def report(job_dir: Path, calibration: Path) -> str:
+    rows = report_data(job_dir, calibration)
+    lines = [f"{'agent':<32} {'mode':<32} {'n':>4} {'observed':>9} {'obs 95% CI':>13} {'corrected':>9} {'corr 95% CI':>13}"]
+    for r in rows:
+        lo, hi = r["observed_ci"]
+        corr_s = "n/a" if r["corrected"] is None else f"{r['corrected']:.3f}"
+        cci_s = "n/a" if r["corrected_ci"] is None else f"{r['corrected_ci'][0]:.2f}-{r['corrected_ci'][1]:.2f}"
+        lines.append(
+            f"{r['agent']:<32} {r['mode']:<32} {r['n']:>4} {r['observed']:>9.3f} "
+            f"{f'{lo:.2f}-{hi:.2f}':>13} {corr_s:>9} {cci_s:>13}"
+        )
     return "\n".join(lines)

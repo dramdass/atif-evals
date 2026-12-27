@@ -36,7 +36,9 @@ claude plugin validate .                  # plugin and marketplace manifests
 | `src/atif_evals/review/` | The review app's server and single-page UI |
 | `harnesses/` | Capture recipes for Claude Code and Pi |
 | `src/atif_evals/toolcalls.py` | Commands, outputs and file edits read the same way from every harness |
-| `src/atif_evals/breakdown.py`, `quick.py` | Per-agent rates with task-resampled intervals; yes/no labeling |
+| `src/atif_evals/stats.py` | Wilson intervals, agreement metrics, dual-uncertainty Rogan-Gladen intervals, `pass@k`/`pass^k`, and paired tests |
+| `src/atif_evals/audits.py`, `compare.py` | Built-in deterministic trajectory checks (`audit`) and paired task-clustered comparisons (`compare`) |
+| `src/atif_evals/breakdown.py`, `quick.py` | Per-agent rates with task-resampled intervals and task-diverse/adaptive yes/no labeling |
 | `examples/quickstart/` | Synthetic labeled runs and the script that runs the loop |
 | `examples/tb2-audit/` | Checks, judges and the weekly tracker for the Terminal-Bench 2.0 leaderboard |
 | `docs/rfcs/` | Proposals for upstream formats |
