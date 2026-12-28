@@ -207,34 +207,47 @@ def _calibrate(sub):
         import json
         from dataclasses import asdict
         from . import calibrate
-        if a.split == "unlabeled":
-            res = calibrate.unlabeled_rates(a.log, a.eval_dir / "calibration.json")
-            if a.as_json:
-                print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
+        try:
+            target_hw = calibrate._validate_target_hw(a.target_hw)
+            if a.split == "unlabeled":
+                res = calibrate.unlabeled_rates(a.log, a.eval_dir / "calibration.json")
+                if a.as_json:
+                    print(json.dumps(res, indent=2, sort_keys=True, allow_nan=False))
+                    return 0
+                for m, v in res.items():
+                    obs_lo, obs_hi = v["observed_ci"]
+                    if v["corrected"] is None:
+                        c_s = "n/a"
+                    elif v.get("corrected_ci") is not None:
+                        c_lo, c_hi = v["corrected_ci"]
+                        c_s = f"{v['corrected']:.3f} ({c_lo:.2f}-{c_hi:.2f})"
+                    else:
+                        c_s = f"{v['corrected']:.3f}"
+                    extra = v["note"]
+                    if not extra and v.get("optimal_pos_share") is not None:
+                        extra = f"target_cal_pos={v['optimal_pos_share']:.0%}"
+                    print(
+                        f"{m:<36} n={v['n']:<5} observed={v['observed']:.3f} ({obs_lo:.2f}-{obs_hi:.2f}) "
+                        f"corrected={c_s} {extra}".rstrip()
+                    )
                 return 0
-            for m, v in res.items():
-                obs_lo, obs_hi = v["observed_ci"]
-                if v["corrected"] is None:
-                    c_s = "n/a"
-                elif v.get("corrected_ci") is not None:
-                    c_lo, c_hi = v["corrected_ci"]
-                    c_s = f"{v['corrected']:.3f} ({c_lo:.2f}-{c_hi:.2f})"
-                else:
-                    c_s = f"{v['corrected']:.3f}"
-                extra = v["note"]
-                if not extra and v.get("optimal_pos_share") is not None:
-                    extra = f"target_cal_pos={v['optimal_pos_share']:.0%}"
-                print(
-                    f"{m:<36} n={v['n']:<5} observed={v['observed']:.3f} ({obs_lo:.2f}-{obs_hi:.2f}) "
-                    f"corrected={c_s} {extra}".rstrip()
-                )
+            res = calibrate.calibrate(a.log, a.eval_dir, a.split)
+            if a.as_json:
+                payload = {}
+                for m, v in sorted(res.items()):
+                    row = asdict(v)
+                    if a.power:
+                        row["power_plan"] = calibrate.power_plan(
+                            v.tpr, v.tnr, v.tp + v.fn, v.tn + v.fp, target_half_width=target_hw
+                        )
+                    payload[m] = row
+                print(json.dumps(payload, indent=2, sort_keys=True, allow_nan=False))
+                return 0
+            calibrate.print_rates(res, show_power=a.power, target_hw=target_hw)
             return 0
-        res = calibrate.calibrate(a.log, a.eval_dir, a.split)
-        if a.as_json:
-            print(json.dumps({m: asdict(v) for m, v in sorted(res.items())}, indent=2, sort_keys=True, allow_nan=False))
-            return 0
-        calibrate.print_rates(res, show_power=a.power, target_hw=a.target_hw)
-        return 0
+        except (atif.AtifError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
     p.set_defaults(run=run)
 
 
@@ -258,10 +271,15 @@ def _breakdown(sub):
             breakdown, coverage, format_coverage, format_lift,
             format_reliability, format_rows, lift, reliability_by_group,
         )
-        rows = breakdown(a.log, a.eval_dir / "calibration.json", by=a.by, outcome=a.outcome, given=a.given)
-        rel = reliability_by_group(a.log, by=a.by) if a.reliability else None
-        cov = coverage(a.log, by=a.by) if a.coverage else None
-        lft = lift(a.log, by=a.by) if a.lift else None
+        try:
+            log = atif.read_local_eval_log(a.log)
+            rows = breakdown(a.log, a.eval_dir / "calibration.json", by=a.by, outcome=a.outcome, given=a.given, _log=log)
+            rel = reliability_by_group(a.log, by=a.by, _log=log) if a.reliability else None
+            cov = coverage(a.log, by=a.by, _log=log) if a.coverage else None
+            lft = lift(a.log, by=a.by, _log=log) if a.lift else None
+        except (atif.AtifError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
         if a.as_json:
             payload = {"rows": rows}
             if rel is not None:
@@ -357,7 +375,11 @@ def _distill(sub):
     def run(a):
         import json
         from .compare import distill_check, format_distill
-        rows = distill_check(a.log_judge, a.log_code, split=a.split)
+        try:
+            rows = distill_check(a.log_judge, a.log_code, split=a.split)
+        except (atif.AtifError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
         if a.as_json:
             print(json.dumps(rows, indent=2, sort_keys=True, allow_nan=False))
         else:
@@ -377,7 +399,11 @@ def _errors(sub):
     def run(a):
         import json
         from .diagnostics import errors_triage, format_errors
-        rows = errors_triage(a.log, split=a.split, mode=a.mode)
+        try:
+            rows = errors_triage(a.log, split=a.split, mode=a.mode)
+        except (atif.AtifError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
         if a.as_json:
             print(json.dumps(rows, indent=2, sort_keys=True, allow_nan=False))
         else:
@@ -398,11 +424,12 @@ def _drift(sub):
 
     def run(a):
         import json
+        from . import labels
         from .diagnostics import criteria_drift, format_drift, queue_blind_reaudit
         if a.queue_blind:
             try:
                 queued = queue_blind_reaudit(a.dir, a.labels, fraction=a.fraction)
-            except (atif.AtifError, ValueError) as exc:
+            except (atif.AtifError, labels.LabelError, ValueError) as exc:
                 print(exc, file=sys.stderr)
                 return 1
             if a.as_json:
@@ -413,7 +440,11 @@ def _drift(sub):
         if a.against is None:
             print("pass either --against <second-labels-dir> or --queue-blind", file=sys.stderr)
             return 1
-        rows = criteria_drift(a.dir, a.labels, a.against)
+        try:
+            rows = criteria_drift(a.dir, a.labels, a.against)
+        except (atif.AtifError, labels.LabelError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
         if a.as_json:
             print(json.dumps(rows, indent=2, sort_keys=True, allow_nan=False))
         else:
@@ -426,7 +457,7 @@ def _drift(sub):
 def _transitions(sub):
     p = sub.add_parser("transitions", help="agent phase transition matrix (pass vs fail) and first-failure step attribution")
     p.add_argument("log", type=Path)
-    p.add_argument("--eval-dir", type=Path, default=None)
+    p.add_argument("--eval-dir", type=Path, default=None, help="benchmark directory for resolving trajectory paths")
     p.add_argument("--json", dest="as_json", action="store_true")
 
     def run(a):
@@ -434,7 +465,7 @@ def _transitions(sub):
         from .diagnostics import format_transitions, phase_transitions
         try:
             rep = phase_transitions(a.log, eval_dir=a.eval_dir)
-        except atif.AtifError as exc:
+        except (atif.AtifError, ValueError) as exc:
             print(exc, file=sys.stderr)
             return 1
         if a.as_json:
@@ -450,7 +481,7 @@ def _card(sub):
     p = sub.add_parser("card", help="generate a single-file SHA-256 CSP-hardened HTML Eval Card")
     p.add_argument("log", type=Path)
     p.add_argument("--out", type=Path, required=True, help="output .html file path")
-    p.add_argument("--eval-dir", type=Path, default=None, help="optional eval directory containing calibration.json")
+    p.add_argument("--eval-dir", type=Path, default=None, help="optional eval directory containing calibration.json and trajectory root")
     p.add_argument("--by", default="agent")
     p.add_argument("--compare", type=Path, default=None, help="optional second Inspect log for paired A/B table")
     p.add_argument("--a", dest="group_a", default=None)
@@ -486,13 +517,17 @@ def _reward(sub):
     def run(a):
         import json
 
-        rewards: dict[str, int] = {}
-        for s in atif.read_local_eval_log(a.log).samples or []:
-            for name, sc in (s.scores or {}).items():
-                rewards[name] = max(rewards.get(name, 0), 1 if sc.value == 1 else 0)
-        rewards["any_failure"] = max(rewards.values(), default=0)
-        print(json.dumps(rewards, sort_keys=True, allow_nan=False))
-        return 0
+        try:
+            rewards: dict[str, int] = {}
+            for s in atif.read_local_eval_log(a.log).samples or []:
+                for name, sc in (s.scores or {}).items():
+                    rewards[name] = max(rewards.get(name, 0), 1 if sc.value == 1 else 0)
+            rewards["any_failure"] = max(rewards.values(), default=0)
+            print(json.dumps(rewards, sort_keys=True, allow_nan=False))
+            return 0
+        except (atif.AtifError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
     p.set_defaults(run=run)
 
 
@@ -509,7 +544,7 @@ def _harbor(sub):
         try:
             for d in write_tasks(a.dir, a.eval_dir, a.env, a.out):
                 print(d)
-        except atif.AtifError as e:
+        except (atif.AtifError, ValueError) as e:
             print(e, file=sys.stderr)
             return 1
         return 0
@@ -526,11 +561,15 @@ def _report(sub):
     def run(a):
         import json
         from .report import report, report_data
-        if a.as_json:
-            print(json.dumps(report_data(a.job_dir, a.calibration), indent=2, sort_keys=True, allow_nan=False))
+        try:
+            if a.as_json:
+                print(json.dumps(report_data(a.job_dir, a.calibration), indent=2, sort_keys=True, allow_nan=False))
+                return 0
+            print(report(a.job_dir, a.calibration))
             return 0
-        print(report(a.job_dir, a.calibration))
-        return 0
+        except (atif.AtifError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
     p.set_defaults(run=run)
 
 

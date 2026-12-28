@@ -25,6 +25,21 @@ def _clamp01(x: float) -> float:
     return min(1.0, max(0.0, x))
 
 
+def _is_prob(x: object) -> bool:
+    """True iff x is a non-bool finite real number in [0, 1]."""
+    return not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(x) and 0.0 <= float(x) <= 1.0
+
+
+def _is_pos_int(x: object) -> bool:
+    """True iff x is a non-bool positive integer."""
+    return isinstance(x, int) and not isinstance(x, bool) and x > 0
+
+
+def _is_nonneg_int(x: object) -> bool:
+    """True iff x is a non-bool non-negative integer."""
+    return isinstance(x, int) and not isinstance(x, bool) and x >= 0
+
+
 def wilson_ci(successes: int, total: int, z: float = Z_95) -> tuple[float, float] | None:
     """Exact Wilson score confidence interval for a binomial proportion."""
     if total <= 0 or successes < 0 or successes > total:
@@ -125,10 +140,15 @@ def clustered_bootstrap_ci(
 
 def _regularized_rate_variance(rate: float, m: int) -> float:
     """Finite-sample binomial variance with Laplace boundary floor so 5/5 != 0 variance."""
+    if not _is_prob(rate):
+        raise ValueError(f"rate must be a finite number in [0, 1], got {rate!r}")
+    if isinstance(m, bool) or not isinstance(m, int):
+        raise ValueError(f"m must be an integer, got {m!r}")
     if m <= 0:
         return 0.25
-    emp = (rate * (1.0 - rate)) / m
-    k = rate * m
+    r = float(rate)
+    emp = (r * (1.0 - r)) / m
+    k = r * m
     q_lap = (k + 1.0) / (m + 2.0)
     lap = (q_lap * (1.0 - q_lap)) / (m + 2.0)
     return max(emp, lap)
@@ -156,26 +176,56 @@ def rogan_gladen_ci(
 
     where J = tpr + tnr - 1 is Youden's J statistic.
     """
+    if not _is_prob(observed):
+        raise ValueError(f"observed must be a finite number in [0, 1], got {observed!r}")
+    if tpr is not None and not _is_prob(tpr):
+        raise ValueError(f"tpr must be a finite number in [0, 1], got {tpr!r}")
+    if tnr is not None and not _is_prob(tnr):
+        raise ValueError(f"tnr must be a finite number in [0, 1], got {tnr!r}")
+    if not _is_pos_int(n_eval):
+        raise ValueError(f"n_eval must be a positive integer, got {n_eval!r}")
+    if n_pos is not None and not _is_nonneg_int(n_pos):
+        raise ValueError(f"n_pos must be a non-negative integer, got {n_pos!r}")
+    if n_neg is not None and not _is_nonneg_int(n_neg):
+        raise ValueError(f"n_neg must be a non-negative integer, got {n_neg!r}")
+    if eval_variance is not None:
+        if isinstance(eval_variance, bool) or not isinstance(eval_variance, (int, float)):
+            raise ValueError(f"eval_variance must be a finite non-negative number, got {eval_variance!r}")
+        ev_f = float(eval_variance)
+        if not math.isfinite(ev_f) or ev_f < 0.0:
+            raise ValueError(f"eval_variance must be a finite non-negative number, got {eval_variance!r}")
+    else:
+        ev_f = None
+    if isinstance(z, bool) or not isinstance(z, (int, float)) or not math.isfinite(float(z)) or float(z) <= 0.0:
+        raise ValueError(f"z must be a finite positive number, got {z!r}")
+    z_f = float(z)
+
     if tpr is None or tnr is None:
         return None
-    j = tpr + tnr - 1.0
+    if n_pos is not None and n_pos <= 0:
+        raise ValueError(f"n_pos must be a positive integer when tpr is provided, got {n_pos!r}")
+    if n_neg is not None and n_neg <= 0:
+        raise ValueError(f"n_neg must be a positive integer when tnr is provided, got {n_neg!r}")
+
+    obs_f, tpr_f, tnr_f = float(observed), float(tpr), float(tnr)
+    j = tpr_f + tnr_f - 1.0
     if j <= 0.0:
         return None
-    raw_theta = (observed + tnr - 1.0) / j
+    raw_theta = (obs_f + tnr_f - 1.0) / j
     theta = _clamp01(raw_theta)
 
-    if eval_variance is None:
-        var_eval = _regularized_rate_variance(observed, n_eval) if n_eval > 0 else 0.0
+    floor = _regularized_rate_variance(obs_f, n_eval)
+    if ev_f is None:
+        var_eval = floor
     else:
-        floor = _regularized_rate_variance(observed, n_eval) if n_eval > 0 else 0.0
-        var_eval = max(0.0, eval_variance, floor)
+        var_eval = max(0.0, ev_f, floor)
 
-    has_cal_counts = isinstance(n_pos, int) and isinstance(n_neg, int) and n_pos > 0 and n_neg > 0
+    has_cal_counts = n_pos is not None and n_neg is not None
     if not has_cal_counts:
         se = math.sqrt(var_eval) / j
         return {
             "corrected": theta,
-            "ci": (_clamp01(theta - z * se), _clamp01(theta + z * se)),
+            "ci": (_clamp01(theta - z_f * se), _clamp01(theta + z_f * se)),
             "se": se,
             "youden_j": j,
             "dual_uncertainty": False,
@@ -183,8 +233,8 @@ def rogan_gladen_ci(
             "optimal_pos_share": None,
         }
 
-    var_q1 = _regularized_rate_variance(tpr, n_pos)
-    var_q0 = _regularized_rate_variance(tnr, n_neg)
+    var_q1 = _regularized_rate_variance(tpr_f, n_pos)
+    var_q0 = _regularized_rate_variance(tnr_f, n_neg)
     term_eval = var_eval
     term_pos = (theta * theta) * var_q1
     term_neg = ((1.0 - theta) ** 2) * var_q0
@@ -202,12 +252,12 @@ def rogan_gladen_ci(
 
     return {
         "corrected": theta,
-        "ci": (_clamp01(theta - z * se), _clamp01(theta + z * se)),
+        "ci": (_clamp01(theta - z_f * se), _clamp01(theta + z_f * se)),
         "se": se,
         "youden_j": j,
         "dual_uncertainty": True,
         "variance_share": shares,
-        "optimal_pos_share": optimal_calibration_pos_share(theta, tpr, tnr),
+        "optimal_pos_share": optimal_calibration_pos_share(theta, tpr_f, tnr_f),
     }
 
 
@@ -219,9 +269,16 @@ def optimal_calibration_pos_share(theta: float, tpr: float, tnr: float) -> float
     Rogan-Gladen estimator. Uses mild smoothing at boundaries (0 or 1) so the ratio
     remains informative.
     """
-    t = _clamp01(theta)
-    s1 = math.sqrt(max(1e-4, tpr * (1.0 - tpr)))
-    s0 = math.sqrt(max(1e-4, tnr * (1.0 - tnr)))
+    if not _is_prob(theta):
+        raise ValueError(f"theta must be a finite number in [0, 1], got {theta!r}")
+    if not _is_prob(tpr):
+        raise ValueError(f"tpr must be a finite number in [0, 1], got {tpr!r}")
+    if not _is_prob(tnr):
+        raise ValueError(f"tnr must be a finite number in [0, 1], got {tnr!r}")
+    t = _clamp01(float(theta))
+    q1, q0 = float(tpr), float(tnr)
+    s1 = math.sqrt(max(1e-4, q1 * (1.0 - q1)))
+    s0 = math.sqrt(max(1e-4, q0 * (1.0 - q0)))
     w1 = t * s1
     w0 = (1.0 - t) * s0
     if w1 + w0 <= 0:

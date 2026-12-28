@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import math
 import os
 from pathlib import Path
 import random
 import re
 
-from . import atif, labels, runtime, toolcalls
+from . import atif, labels, runtime, stats, toolcalls
 from .breakdown import _finite_reward
 from .quick import _anchor, _load_contained, _read_json_if_exists, _resolve_sample_path
 from .review.security import open_private_dir, write_private_json
@@ -84,13 +85,7 @@ def cohen_kappa(pairs: list[tuple[bool, bool]]) -> dict:
     ny = sum(1 for a, b in pairs if not a and b)
     nn = sum(1 for a, b in pairs if not a and not b)
     po = (yy + nn) / n
-    pa_yes = (yy + yn) / n
-    pb_yes = (yy + ny) / n
-    pe = pa_yes * pb_yes + (1.0 - pa_yes) * (1.0 - pb_yes)
-    if abs(1.0 - pe) < 1e-12:
-        kappa = 1.0 if po == 1.0 else 0.0
-    else:
-        kappa = (po - pe) / (1.0 - pe)
+    kappa = stats.cohens_kappa(yy, yn, nn, ny)
     return {
         "n": n,
         "agreement": po,
@@ -101,6 +96,17 @@ def cohen_kappa(pairs: list[tuple[bool, bool]]) -> dict:
         "ny": ny,
         "nn": nn,
     }
+
+
+def _mode_quotes(ls: labels.LabelSet, placed: list[labels.Annotation]) -> dict[tuple[str, str], str]:
+    by_id = {a.id: a for a in placed}
+    out: dict[tuple[str, str], str] = {}
+    for p in ls.patterns:
+        for aid in p.annotation_ids:
+            ann = by_id.get(aid)
+            if ann is not None:
+                out.setdefault((p.name, ann.trajectory_id), ann.quote)
+    return out
 
 
 def criteria_drift(
@@ -117,8 +123,8 @@ def criteria_drift(
     mat_a = labels.label_matrix(ls_a, pa, trajs)
     mat_b = labels.label_matrix(ls_b, pb, trajs)
 
-    quotes_a = {a.trajectory_id: a.quote for a in pa}
-    quotes_b = {a.trajectory_id: a.quote for a in pb}
+    quotes_a = _mode_quotes(ls_a, pa)
+    quotes_b = _mode_quotes(ls_b, pb)
     modes = sorted({p.name for p in ls_a.patterns} & {p.name for p in ls_b.patterns})
 
     rows: list[dict] = []
@@ -137,12 +143,12 @@ def criteria_drift(
                         "trajectory_id": tid,
                         "label_a": "fail" if va else "pass",
                         "label_b": "fail" if vb else "pass",
-                        "quote_a": quotes_a.get(tid, ""),
-                        "quote_b": quotes_b.get(tid, ""),
+                        "quote_a": quotes_a.get((mode, tid), ""),
+                        "quote_b": quotes_b.get((mode, tid), ""),
                     }
                 )
-        stats = cohen_kappa(pairs)
-        rows.append({"mode": mode, **stats, "disagreements": disagreements})
+        kappa_stats = cohen_kappa(pairs)
+        rows.append({"mode": mode, **kappa_stats, "disagreements": disagreements})
     return rows
 
 
@@ -155,11 +161,16 @@ def format_drift(rows: list[dict]) -> str:
         ag = "  n/a" if r["agreement"] is None else f"{r['agreement']:6.3f}"
         fl = "  n/a" if r["flip_rate"] is None else f"{r['flip_rate']:6.3f}"
         ks = "   n/a" if k is None else f"{k:7.3f}"
-        status = (
-            "insufficient"
-            if k is None
-            else ("stable" if k >= 0.8 else ("moderate drift" if k >= 0.6 else "HIGH DRIFT — clarify rubric"))
-        )
+        if r["n"] == 0:
+            status = "insufficient"
+        elif k is None:
+            status = "degenerate"
+        elif k >= 0.8:
+            status = "stable"
+        elif k >= 0.6:
+            status = "moderate drift"
+        else:
+            status = "HIGH DRIFT — clarify rubric"
         cnts = f"{r['yy']}/{r['yn']}/{r['ny']}/{r['nn']}"
         lines.append(f"{r['mode']:<32} {r['n']:>4} {ag} {fl} {ks} {cnts:>15}  {status}")
     return "\n".join(lines)
@@ -174,8 +185,10 @@ def queue_blind_reaudit(
     seed: str = "drift",
 ) -> list[dict]:
     """Queue a blind re-audit slice of already-checked traces (hiding prior labels) to detect criteria drift."""
-    if not (0.0 < fraction <= 1.0):
+    if isinstance(fraction, bool) or not isinstance(fraction, (int, float)) or not math.isfinite(float(fraction)) or not (0.0 < float(fraction) <= 1.0):
         raise ValueError("fraction must be in (0, 1]")
+    if isinstance(min_per_mode, bool) or not isinstance(min_per_mode, int) or min_per_mode < 0:
+        raise ValueError("min_per_mode must be a non-negative integer")
     trajs = atif.load_dir(Path(traj_dir))
     ls = labels.load_labels(Path(data_dir))
     placed, _ = labels.resolve(ls, trajs)
@@ -259,9 +272,9 @@ def trajectory_phases(t) -> list[str]:
     return phases
 
 
-def phase_transitions(log_path: Path | str, *, eval_dir: Path | None = None) -> dict:
+def phase_transitions(log_path: Path | str, *, eval_dir: Path | None = None, _log=None) -> dict:
     """Compute agent phase transition rates split by passed vs. failed runs, plus first-failure steps."""
-    log = atif.read_local_eval_log(log_path)
+    log = _log if _log is not None else atif.read_local_eval_log(log_path)
     trans_pass: Counter[tuple[str, str]] = Counter()
     trans_fail: Counter[tuple[str, str]] = Counter()
     runs_pass = runs_fail = 0
@@ -272,22 +285,17 @@ def phase_transitions(log_path: Path | str, *, eval_dir: Path | None = None) -> 
         for mode, sc in (s.scores or {}).items():
             if sc.value == 1:
                 sid = (sc.metadata or {}).get("step_id")
-                if isinstance(sid, int):
+                if isinstance(sid, int) and not isinstance(sid, bool):
                     first_fail_steps[mode].append(sid)
         raw_path = md.get("trajectory")
         if not isinstance(raw_path, str) or not raw_path:
             continue
-        p_raw = Path(raw_path)
-        if eval_dir is None and p_raw.is_absolute():
-            if p_raw.is_symlink():
-                raise atif.AtifError(f"{p_raw}: trajectory path must not be a symlink")
-            resolved = p_raw
-            t = atif.load(resolved)
-        else:
-            root, resolved = _resolve_sample_path(raw_path, eval_dir, None)
-            t = _load_contained(root, resolved)
+        root, resolved = _resolve_sample_path(raw_path, eval_dir, None)
         digest = md.get("trajectory_sha256")
-        if isinstance(digest, str) and digest and atif.trajectory_digest(t) != digest:
+        if not isinstance(digest, str) or not digest:
+            raise atif.AtifError(f"{resolved}: trajectory digest missing; rebuild before analyzing transitions")
+        t = _load_contained(root, resolved)
+        if atif.trajectory_digest(t) != digest:
             raise atif.AtifError(f"{resolved}: trajectory content changed; rebuild before analyzing transitions")
         phases = trajectory_phases(t)
         seen_edges = set(zip(phases, phases[1:]))
@@ -323,7 +331,8 @@ def phase_transitions(log_path: Path | str, *, eval_dir: Path | None = None) -> 
     first_fail_summary: dict[str, dict] = {}
     for mode, steps in sorted(first_fail_steps.items()):
         steps_s = sorted(steps)
-        median = steps_s[len(steps_s) // 2]
+        mid = len(steps_s) // 2
+        median: int | float = steps_s[mid] if len(steps_s) % 2 == 1 else (steps_s[mid - 1] + steps_s[mid]) / 2.0
         modal = Counter(steps_s).most_common(1)[0][0]
         first_fail_summary[mode] = {"n": len(steps_s), "median_step": median, "modal_step": modal, "min_step": steps_s[0]}
 

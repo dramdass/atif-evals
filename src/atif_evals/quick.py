@@ -157,6 +157,8 @@ def _discordant(sample, mode: str) -> int:
 
 
 def _flagged_quota(mode: str, n: int, flagged_len: int, scored_len: int, strategy: str, cal: dict | None) -> int:
+    if n <= 0:
+        return 0
     if strategy != "adaptive" or cal is None or scored_len <= 0:
         return min(n // 2, flagged_len)
     modes = cal.get("modes") if isinstance(cal, dict) else None
@@ -164,11 +166,12 @@ def _flagged_quota(mode: str, n: int, flagged_len: int, scored_len: int, strateg
     if not isinstance(entry, dict):
         return min(n // 2, flagged_len)
     tpr, tnr = entry.get("tpr"), entry.get("tnr")
-    if tpr is None or tnr is None or tpr + tnr <= 1.0:
+    if not (stats._is_prob(tpr) and stats._is_prob(tnr)) or float(tpr) + float(tnr) <= 1.0:
         return min(n // 2, flagged_len)
+    tpr_f, tnr_f = float(tpr), float(tnr)
     obs = flagged_len / scored_len
-    theta = min(1.0, max(0.0, (obs + tnr - 1.0) / (tpr + tnr - 1.0)))
-    share = stats.optimal_calibration_pos_share(theta, tpr, tnr)
+    theta = min(1.0, max(0.0, (obs + tnr_f - 1.0) / (tpr_f + tnr_f - 1.0)))
+    share = stats.optimal_calibration_pos_share(theta, tpr_f, tnr_f)
     # Keep at least 20% and at most 80% flagged so both classes remain represented.
     clamped = min(0.8, max(0.2, share))
     return min(max(1, round(n * clamped)), flagged_len)
@@ -185,6 +188,8 @@ def suggest(
     calibration: Path | None = None,
 ) -> list[dict]:
     """Pick up to n runs per mode as pending yes/no suggestions."""
+    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+        raise ValueError(f"n must be a positive integer, got {n!r}")
     if strategy not in STRATEGIES:
         raise ValueError(f"unknown suggest strategy {strategy!r}; choose from {', '.join(STRATEGIES)}")
     for mode in modes:
@@ -255,6 +260,8 @@ def suggest_unexplained(
     eval_dir: Path | None = None,
 ) -> list[dict]:
     """Queue verifier-failed runs where ZERO non-ignored failure modes fired (for open-coding discovery)."""
+    if isinstance(n, bool) or not isinstance(n, int) or n <= 0:
+        raise ValueError(f"n must be a positive integer, got {n!r}")
     from .breakdown import _finite_reward
 
     data_dir = Path(data_dir)
