@@ -109,6 +109,8 @@ def write_private_json(path: Path, obj, *, indent=1, sort_keys: bool = False, di
             with os.fdopen(fd, "wb") as file:
                 fd = None
                 file.write(payload)
+                file.flush()
+                os.fsync(file.fileno())
             os.replace(tmp_name, fname, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
             tmp_name = None
         finally:

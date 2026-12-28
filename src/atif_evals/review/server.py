@@ -5,12 +5,14 @@ GET  /api/samples       trajectories under review, with each step's reviewable t
 POST /api/samples       list of trajectory IDs to add to the sample
 GET  /api/graph         graph.json from the data dir, if the skill wrote one
 GET|POST /api/annotations, /api/patterns   schema_version 1 label files (full replacement)
+                        annotations carry an ETag; a POST whose If-Match is stale gets 409
 GET|POST /api/suggestions                  agent suggestions, upserted by id
 POST /api/checked       {trajectory_id, mode, checked}: record that a trace was checked for a mode
 """
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import threading
@@ -47,6 +49,10 @@ def _valid_suggestion(s) -> bool:
 
 def _valid_schema_version(body: dict) -> bool:
     return type(body.get("schema_version")) is int and body.get("schema_version") == SCHEMA_VERSION
+
+
+def _etag(doc) -> str:
+    return '"' + hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:32] + '"'
 
 
 def _sample(tid: str, path: Path, t) -> dict:
@@ -86,6 +92,9 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
         with lock:
             write_private_json(Path(f"{name}.json"), obj, dir_fd=data_fd)
 
+    # What each quick answer replaced, newest last, so undo restores it. Kept only while serving.
+    replaced: dict[tuple[str, str], list[dict]] = {}
+
     def sample_ids():
         ids = read("samples")
         if ids is not None and not isinstance(ids, list):
@@ -102,11 +111,13 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
         def log_message(self, *a):
             pass
 
-        def send(self, code, body, ctype="application/json"):
+        def send(self, code, body, ctype="application/json", etag=None):
             b = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
+            if etag is not None:
+                self.send_header("ETag", etag)
             if ctype.startswith("text/html"):
                 review_headers(self, b)
             self.send_header("Content-Length", str(len(b)))
@@ -122,7 +133,10 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                     return self.send(200, APP.read_bytes(), "text/html; charset=utf-8")
                 if p == "/api/samples":
                     return self.send(200, [_sample(i, *trajs[i]) for i in sample_ids()])
-                if p in ("/api/annotations", "/api/patterns", "/api/suggestions", "/api/graph"):
+                if p == "/api/annotations":
+                    doc = read("annotations")
+                    return self.send(200, doc, etag=_etag(doc))
+                if p in ("/api/patterns", "/api/suggestions", "/api/graph"):
                     return self.send(200, read(p.rsplit("/", 1)[1]))
             except (atif.AtifError, ValueError, KeyError, TypeError, json.JSONDecodeError, OSError):
                 return self.send(500, {"error": "invalid review data file"})
@@ -194,8 +208,12 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                 dangling = sorted(referenced - set(ids))
                 if dangling:
                     return self.send(400, {"error": f"cannot delete annotations still referenced by patterns: {dangling[:5]}"})
-                write("annotations", {"schema_version": SCHEMA_VERSION,
-                                      "annotations": [a.model_dump(exclude_none=True) for a in parsed]})
+                expected = self.headers.get("If-Match")
+                if expected is not None and expected != _etag(read("annotations")):
+                    return self.send(409, {"error": "annotations changed since they were read"})
+                doc = {"schema_version": SCHEMA_VERSION, "annotations": [a.model_dump(exclude_none=True) for a in parsed]}
+                write("annotations", doc)
+                return self.send(200, {"ok": True}, etag=_etag(doc))
             elif p == "/api/patterns":
                 if (not isinstance(body, dict) or not _valid_schema_version(body)
                         or not isinstance(body.get("patterns"), list)
@@ -306,13 +324,31 @@ def make_server(atif_dir: Path, data_dir: Path, port: int = 8765) -> ThreadingHT
                     new_ann = {"id": aid, "trajectory_id": tid, "step_id": step.step_id,
                                "field": field, "start": start, "end": start + len(quote),
                                "quote": quote, "note": note_text, "by": "human-quick"}
+                old_quick = next((a for a in ann["annotations"] if a["id"] == aid), None)
+                on_tid = {a["id"] for a in ann["annotations"] if a["trajectory_id"] == tid}
+                linked = [i for i in pat.get("annotation_ids", []) if i in on_tid]
+                checked = set(pat.get("checked", []))
+                history = replaced.setdefault((mode, tid), [])
+                before = history.pop() if clear and history else None
+                if not clear:
+                    history.append({"quick": old_quick, "linked": linked, "checked": tid in checked})
                 ann["annotations"] = [a for a in ann["annotations"] if a["id"] != aid]
-                pat["annotation_ids"] = [i for i in pat.get("annotation_ids", []) if i != aid]
+                # A note on the trace makes it positive, so "no" unlinks the mode's other notes there
+                # too. The notes themselves stay in annotations.json.
+                drop = set(linked) if not clear and not failed else {aid}
+                pat["annotation_ids"] = [i for i in pat.get("annotation_ids", []) if i not in drop]
+                if before is not None:
+                    new_ann = before["quick"]
                 if new_ann is not None:
                     ann["annotations"].append(new_ann)
-                    pat["annotation_ids"].append(aid)
-                checked = set(pat.get("checked", []))
-                pat["checked"] = sorted(checked - {tid} if clear else checked | {tid})
+                    if before is None:
+                        pat["annotation_ids"].append(aid)
+                if before is not None:
+                    present = {a["id"] for a in ann["annotations"]}
+                    pat["annotation_ids"] += [i for i in before["linked"]
+                                              if i in present and i not in pat["annotation_ids"]]
+                keep_checked = before["checked"] if before is not None else not clear
+                pat["checked"] = sorted(checked | {tid} if keep_checked else checked - {tid})
                 if new_ann is None:
                     write("patterns", pats)
                     write("annotations", ann)

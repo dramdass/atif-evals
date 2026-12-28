@@ -298,7 +298,7 @@ def test_wave2_review_server_hardening(srv, tmp_path):
     html = urllib.request.urlopen(base + "/").read().decode("utf-8")
     assert "CSS.escape(String(a.step_id" in html
     assert "String(a.quote ?? '').slice(0,140)" in html
-    assert "if(!res.ok)throw" in html and "if(!ra.ok)throw" in html and "if(!rs.ok)" in html
+    assert "if(!res.ok)throw" in html and "throw Error('save failed')" in html and "if(!rs.ok)" in html
 
     # 8. Symlink data_dir and symlink file inside data_dir rejected
     sym_data = tmp_path / "sym_data"

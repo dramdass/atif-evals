@@ -85,8 +85,24 @@ function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';cl
 async function get(p){return (await fetch(p,{cache:'no-store'})).json()}
 async function post(p,b){return fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)})}
 const notes=()=>S.ann.annotations;
+// annotations-sync: another tab or an agent may save while this page is open. A stale save gets
+// 409; merge this page's new and edited notes into the current file and try again.
+const copy=x=>JSON.parse(JSON.stringify(x));
+let annTag=null,annBase=[];
+async function loadAnn(){const r=await fetch('/api/annotations',{cache:'no-store'}),d=await r.json();if(!r.ok)throw Error('load failed');annTag=r.headers.get('ETag');annBase=copy(d.annotations);return d}
+async function putAnn(doc){
+  for(let i=0;i<5;i++){
+    const r=await fetch('/api/annotations',{method:'POST',headers:{'Content-Type':'application/json',...(annTag?{'If-Match':annTag}:{})},body:JSON.stringify(doc)});
+    if(r.ok){annTag=r.headers.get('ETag');annBase=copy(doc.annotations);return doc}
+    if(r.status!==409)throw Error('save failed');
+    const was=new Map(annBase.map(a=>[a.id,JSON.stringify(a)])),mine=doc.annotations;doc=await loadAnn();
+    const by=new Map(doc.annotations.map(a=>[a.id,a]));
+    for(const a of mine)if(!was.has(a.id)||(by.has(a.id)&&was.get(a.id)!==JSON.stringify(a)))by.set(a.id,a);
+    doc={...doc,annotations:[...by.values()]}}
+  throw Error('save failed')}
+// end annotations-sync
 let pendingSave=Promise.resolve(true);
-function saveAnn(){const snapshot=JSON.parse(JSON.stringify(S.ann));pendingSave=pendingSave.catch(()=>{}).then(async()=>{const r=await post('/api/annotations',snapshot);if(!r.ok)throw Error('save failed');return true}).catch(()=>{toast('Notes not saved. Keep this page open and retry by editing a note.');return false});stat();return pendingSave}
+function saveAnn(){const snapshot=JSON.parse(JSON.stringify(S.ann));pendingSave=pendingSave.catch(()=>{}).then(async()=>{const doc=await putAnn(snapshot);if(doc!==snapshot){const sent=new Set(snapshot.annotations.map(a=>a.id));S.ann={...doc,annotations:[...doc.annotations,...notes().filter(a=>!sent.has(a.id))]};stat();if(!S.pending)render()}return true}).catch(()=>{toast('Notes not saved. Keep this page open and retry by editing a note.');return false});stat();return pendingSave}
 const rec=()=>S.samples[S.cur];
 function stat(){const done=new Set(notes().map(a=>a.trajectory_id));$('#stat').textContent=`${notes().length} notes · ${done.size}/${S.samples.length} traces with notes · ${S.sugg.filter(s=>s.status==='pending').length} suggestions pending`;fillPick()}
 function fillPick(){const done=new Set(notes().map(a=>a.trajectory_id));$('#pick').innerHTML=S.samples.map((r,i)=>`<option value="${i}" ${i===S.cur?'selected':''}>${done.has(r.id)?'✓ ':''}${i+1}. ${esc(r.id)}</option>`).join('')}
@@ -140,7 +156,7 @@ function hot(id){document.querySelectorAll('.hot').forEach(x=>x.classList.remove
 $('#doc').addEventListener('mouseover',e=>hot(e.target.closest('mark.hl')?.dataset.aid));
 $('#margin').addEventListener('mouseover',e=>hot(e.target.closest('.mnote')?.dataset.aid));
 $('#margin').addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const id=b.closest('.mnote').dataset.aid;
-  if(b.dataset.act==='del'){if(!await pendingSave){toast('Save outstanding notes before deleting.');return}try{const r=await post('/api/delete-note',{id});if(!r.ok)throw Error('delete failed');S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');stat();render()}catch{toast('Note not deleted. Try again.')}}
+  if(b.dataset.act==='del'){if(!await pendingSave){toast('Save outstanding notes before deleting.');return}try{const r=await post('/api/delete-note',{id});if(!r.ok)throw Error('delete failed');S.ann=await loadAnn();S.pat=await get('/api/patterns');stat();render()}catch{toast('Note not deleted. Try again.')}}
   if(b.dataset.act==='edit'){const a=notes().find(a=>a.id===id);const v=prompt('Edit note',a.note);if(v!=null){a.note=v;saveAnn();paint()}}
   if(b.dataset.act==='acc'||b.dataset.act==='dis')resolveSugg([id],b.dataset.act==='acc')});
 $('#doc').addEventListener('mouseup',e=>{
@@ -159,13 +175,12 @@ $('#pop-in').addEventListener('keydown',e=>{if(e.key==='Escape')cancelPending();
 document.addEventListener('mousedown',e=>{if(S.pending&&!e.target.closest('#pop'))cancelPending()});
 async function resolveSugg(ids,accept){const chosen=[],upd=[],added=[];
   for(const id of ids){const s=S.sugg.find(x=>x.id===id);if(!s||s.status!=='pending')continue;chosen.push(s);upd.push({id,status:accept?'accepted':'dismissed'});
-    if(accept)added.push({id:'s-'+s.id,trajectory_id:s.trajectory_id,step_id:s.step_id,field:s.field,start:s.start,end:s.end,quote:s.quote,note:s.note,by:'agent-accepted'})}
+    if(accept&&!notes().some(a=>a.id==='s-'+s.id))added.push({id:'s-'+s.id,trajectory_id:s.trajectory_id,step_id:s.step_id,field:s.field,start:s.start,end:s.end,quote:s.quote,note:s.note,by:'agent-accepted'})}
   if(!upd.length)return;
   try{
     if(accept){if(!await pendingSave){toast('Save outstanding notes first.');return}
-      const nextAnn={...S.ann,annotations:[...notes(),...added]};
-      const ra=await post('/api/annotations',nextAnn);if(!ra.ok)throw Error('annotations failed');
-      const rs=await post('/api/suggestions',upd);if(!rs.ok){S.ann=await get('/api/annotations');throw Error('suggestions failed')}
+      const nextAnn=await putAnn(copy({...S.ann,annotations:[...notes(),...added]}));
+      const rs=await post('/api/suggestions',upd);if(!rs.ok){S.ann=await loadAnn();throw Error('suggestions failed')}
       S.ann=nextAnn}
     else{const rs=await post('/api/suggestions',upd);if(!rs.ok)throw Error('suggestions failed')}
     for(const s of chosen)s.status=accept?'accepted':'dismissed';
@@ -198,9 +213,11 @@ function renderProgress(){const byId=new Map(notes().map(a=>[a.id,a]));
   $('#sugg').innerHTML=pend.length?`<div style="margin-bottom:8px"><label><input type="checkbox" id="sall" checked> Select all</label> <button id="sacc">Accept selected</button> <button id="sdis">Dismiss selected</button></div><table>${pend.map(s=>`<tr><td><input type="checkbox" class="sck" value="${esc(s.id)}" checked></td><td><b>${esc(s.mode||'')}</b><br>${esc(s.note)}</td><td class="qt" data-t="${esc(s.trajectory_id)}" data-a="${esc(s.id)}">“${esc((s.quote||'').slice(0,160))}”</td><td style="color:var(--muted)">${esc(s.trajectory_id)}</td></tr>`).join('')}</table>`:'<p class="empty">No pending suggestions.</p>';
   if(pend.length){$('#sall').onchange=e=>document.querySelectorAll('.sck').forEach(c=>c.checked=e.target.checked);const chosen=()=>[...document.querySelectorAll('.sck:checked')].map(c=>c.value);
     $('#sacc').onclick=()=>resolveSugg(chosen(),true);$('#sdis').onclick=()=>resolveSugg(chosen(),false);document.querySelectorAll('.qt').forEach(td=>td.onclick=()=>goto(td.dataset.t,td.dataset.a))}}
-function quickQ(){return S.sugg.filter(s=>s.status==='pending'&&s.verdict)}
+// The server can only label modes that exist; others wait in Traces and Progress.
+const quickable=s=>s.verdict&&S.pat.patterns.some(p=>p.name===s.mode);
+function quickQ(){return S.sugg.filter(s=>s.status==='pending'&&quickable(s))}
 S.done=[];
-function renderQuick(){const q=quickQ(),s=q[0],el=$('#quick'),all=S.sugg.filter(x=>x.verdict).length;
+function renderQuick(){const q=quickQ(),s=q[0],el=$('#quick'),all=S.sugg.filter(quickable).length;
   if(!s){el.innerHTML=`<h2>All ${all} done.</h2><p>Thanks. Your answers are saved; nothing else to do here.</p>${S.done.length?'<p><button id="qu">u · undo last</button></p>':''}`;if($('#qu'))$('#qu').onclick=undo;return}
   const m=(S.pat.patterns||[]).find(p=>p.name===s.mode)||{},why=(s.explanation||'').replace(/\s*(PASS|FAIL)\s*$/,'');
   const B='font-size:17px;padding:10px 22px;border-radius:8px;border:0;color:#fff;cursor:pointer;margin-right:8px';
@@ -222,7 +239,7 @@ async function quick(ans){if(quickBusy)return;const s=quickQ()[0];if(!s)return;q
       :await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,failed:ans,step_id:s.step_id,field:s.field,quote:s.quote,suggestion_id:s.id});
     if(!r.ok)throw Error('quick failed');
     s.status=ans===null?'skipped':'labeled';
-    S.done.push(s);S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');renderQuick();stat()}
+    S.done.push(s);S.ann=await loadAnn();S.pat=await get('/api/patterns');renderQuick();stat()}
   catch{toast('Label not saved. Try again.')}
   finally{quickBusy=false}}
 async function undo(){if(quickBusy)return;const s=S.done.at(-1);if(!s)return;quickBusy=true;
@@ -231,7 +248,7 @@ async function undo(){if(quickBusy)return;const s=S.done.at(-1);if(!s)return;qui
       ?await post('/api/suggestions',[{id:s.id,status:'pending'}])
       :await post('/api/label',{trajectory_id:s.trajectory_id,mode:s.mode,clear:true,suggestion_id:s.id});
     if(!r.ok)throw Error('undo failed');
-    S.done.pop();s.status='pending';S.sugg=[s,...S.sugg.filter(x=>x!==s)];S.ann=await get('/api/annotations');S.pat=await get('/api/patterns');renderQuick();stat()}
+    S.done.pop();s.status='pending';S.sugg=[s,...S.sugg.filter(x=>x!==s)];S.ann=await loadAnn();S.pat=await get('/api/patterns');renderQuick();stat()}
   catch{toast('Undo failed. Try again.')}
   finally{quickBusy=false}}
 function render(){if(S.view==='quick')renderQuick();if(S.view==='content')renderRecord();if(S.view==='map')renderMap();if(S.view==='progress')renderProgress()}
@@ -246,7 +263,7 @@ async function poll(first){const [sm,sg,pt,gr]=await Promise.all([get('/api/samp
   S.samples=sm;S.sugg=sg;S.pat=pt;S.graph=gr;
   if(!first){if(newS>0)toast(`${newS} trajectories added to the sample`);if(newP>oldP)toast(`${newP-oldP} new agent suggestions`)}
   if(changed&&!first&&!S.pending&&!getSelection().toString())render();stat()}
-(async()=>{S.ann=await get('/api/annotations');await poll(true);
+(async()=>{S.ann=await loadAnn();await poll(true);
   show(quickQ().length?'quick':'content');setInterval(poll,5000)})();
 </script>
 </body>

@@ -239,9 +239,9 @@ def test_converters_and_cli_reject_symlinks_fifo_and_nonfinite_json(tmp_path):
     real_prompt.write_text("hello")
     sym_prompt = tmp_path / "sym_prompt.txt"
     sym_prompt.symlink_to(real_prompt)
-    with pytest.raises(atif.AtifError):
-        main(["convert", str(FIX / "pi" / "session.jsonl"), "--from", "pi-session",
-              "--out", str(tmp_path / "out"), "--prompt", f"@{sym_prompt}"])
+    assert main(["convert", str(FIX / "pi" / "session.jsonl"), "--from", "pi-session",
+                 "--out", str(tmp_path / "out"), "--prompt", f"@{sym_prompt}"]) == 1
+    assert not (tmp_path / "out").exists()
 
 
 def test_labels_rejects_symlinks_fifo_invalid_utf8_and_nonfinite(tmp_path):
@@ -427,6 +427,11 @@ def test_review_server_wave3_hardening(tmp_path, monkeypatch):
         write_order.clear()
         post(base + "/api/label", {"trajectory_id": "r2", "mode": "grep", "failed": False})
         assert write_order == ["patterns.json", "annotations.json"]
+
+        # Undoing that "no" restores the quick note, so annotations go first again
+        write_order.clear()
+        post(base + "/api/label", {"trajectory_id": "r2", "mode": "grep", "clear": True})
+        assert write_order == ["annotations.json", "patterns.json"]
 
         # Removing (clear=True) writes patterns BEFORE annotations
         write_order.clear()
