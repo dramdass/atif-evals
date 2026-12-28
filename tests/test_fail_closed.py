@@ -41,12 +41,13 @@ def test_incomplete_logs_are_refused(samples):
         atif.require_complete_log(NS(status="success", samples=samples), "log")
 
 
-def test_calibrate_does_not_write_rates_from_a_failed_run(tmp_path, monkeypatch, capsys):
-    log, out = _log(tmp_path)
-    broken = log.model_copy(update={"status": "error"})
-    monkeypatch.setattr(atif, "read_local_eval_log", lambda _: broken)
-    assert main(["calibrate", log.location, "--split", "test", "--eval-dir", str(out)]) == 1
-    assert not (out / "calibration.json").exists()
+@pytest.mark.parametrize("status,written", [("success", True), ("error", False), ("cancelled", False)])
+def test_calibrate_does_not_write_rates_from_a_failed_run(tmp_path, monkeypatch, status, written):
+    score = NS(value=1, metadata={"split": "test", "label": "fail", "hash": "h"})
+    log = NS(status=status, eval=NS(model_roles={}), samples=[NS(id="r1", metadata={}, scores={"m": score})])
+    monkeypatch.setattr(atif, "read_local_eval_log", lambda _: log)
+    assert main(["calibrate", "x.eval", "--split", "test", "--eval-dir", str(tmp_path)]) == (0 if written else 1)
+    assert (tmp_path / "calibration.json").exists() is written
 
 
 @pytest.mark.parametrize("text,failed", [
