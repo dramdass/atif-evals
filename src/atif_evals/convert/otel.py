@@ -50,6 +50,13 @@ def _messages(at: dict, which: str) -> list[Msg]:
 
 def convert(src: Path) -> list[Trajectory]:
     doc = atif.loads_strict_json(atif.read_regular_bytes(src, MAX_SESSION_BYTES))
+    try:
+        return _convert(doc)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"{src}: not an OTLP JSON export ({type(exc).__name__}: {exc})") from exc
+
+
+def _convert(doc: dict) -> list[Trajectory]:
     traces: dict[str, list[dict]] = defaultdict(list)
     for rs in doc.get("resourceSpans", []):
         for ss in rs.get("scopeSpans", []):

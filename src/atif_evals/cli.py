@@ -5,9 +5,18 @@ import argparse
 import sys
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from . import atif
 
 COMMANDS = {}
+
+
+def _existing_dir(path: Path) -> Path:
+    """load_dir treats a missing directory as empty, which hides a mistyped path."""
+    if not path.is_dir():
+        raise atif.AtifError(f"{path}: no such directory")
+    return path
 
 
 def command(name):
@@ -97,10 +106,22 @@ def _convert(sub):
 
     def run(a):
         prompt = a.prompt
-        if prompt and prompt.startswith("@"):
-            prompt = atif.read_regular_bytes(Path(prompt[1:])).decode("utf-8")
-        for f in convert(a.src, a.fmt, a.out, prompt=prompt, task_id=a.task_id):
+        try:
+            if prompt and prompt.startswith("@"):
+                prompt = atif.read_regular_bytes(Path(prompt[1:])).decode("utf-8")
+            written = convert(a.src, a.fmt, a.out, prompt=prompt, task_id=a.task_id)
+        except ValidationError as exc:
+            # Its message quotes the transcript, and capture hooks log this output.
+            print(f"{a.src}: not a valid {a.fmt} input ({exc.error_count()} schema errors)", file=sys.stderr)
+            return 1
+        except (atif.AtifError, ValueError, OSError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        for f in written:
             print(f)
+        if not written:
+            print(f"{a.src}: no {a.fmt} trajectories found; nothing written", file=sys.stderr)
+            return 1
         return 0
     p.set_defaults(run=run)
 
@@ -152,7 +173,7 @@ def _check(sub):
         from . import labels
         try:
             ls = labels.load_labels(a.labels)
-            trajs = atif.load_dir(a.dir)
+            trajs = atif.load_dir(_existing_dir(a.dir))
         except (labels.LabelError, atif.AtifError) as e:
             print(e, file=sys.stderr)
             return 1
@@ -184,7 +205,7 @@ def _build(sub):
         from . import labels
         from .build import build
         try:
-            build(a.dir, a.labels, a.out, a.seed)
+            build(_existing_dir(a.dir), a.labels, a.out, a.seed)
         except (labels.LabelError, atif.AtifError) as e:
             print(e, file=sys.stderr)
             return 1
@@ -609,6 +630,17 @@ def _suggest(sub):
     p.set_defaults(run=run)
 
 
+def _serve(srv) -> int:
+    print(f"http://localhost:{srv.server_address[1]}", flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
 @command("review")
 def _review(sub):
     p = sub.add_parser("review", help="serve the review app over a directory of ATIF files")
@@ -618,10 +650,12 @@ def _review(sub):
 
     def run(a):
         from .review.server import make_server
-        srv = make_server(a.dir, a.data, a.port)
-        print(f"http://localhost:{srv.server_address[1]}", flush=True)
-        srv.serve_forever()
-        return 0
+        try:
+            srv = make_server(_existing_dir(a.dir), a.data, a.port)
+        except (atif.AtifError, ValueError, OSError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        return _serve(srv)
     p.set_defaults(run=run)
 
 
@@ -633,10 +667,12 @@ def _classify_review(sub):
 
     def run(a):
         from .classification import ReviewBundle, make_review_server
-        srv = make_review_server(ReviewBundle(a.bundle), a.port)
-        print(f"http://localhost:{srv.server_address[1]}", flush=True)
-        srv.serve_forever()
-        return 0
+        try:
+            srv = make_review_server(ReviewBundle(a.bundle), a.port)
+        except (ValueError, OSError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        return _serve(srv)
     p.set_defaults(run=run)
 
 
@@ -649,7 +685,11 @@ def _classify_score(sub):
 
     def run(a):
         from .classification import ReviewBundle, score_bundle
-        print(json.dumps(score_bundle(ReviewBundle(a.bundle), a.split), indent=2, allow_nan=False))
+        try:
+            print(json.dumps(score_bundle(ReviewBundle(a.bundle), a.split), indent=2, allow_nan=False))
+        except (ValueError, OSError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
         return 0
     p.set_defaults(run=run)
 

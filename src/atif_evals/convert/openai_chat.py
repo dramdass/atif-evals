@@ -22,9 +22,12 @@ def convert(src: Path) -> list[Trajectory]:
         if not line.strip():
             continue
         rec = atif.loads_strict_json(line)
-        msgs = [Msg(role=m["role"], content=text(m.get("content")), tool_call_id=m.get("tool_call_id"),
-                    tool_calls=[(c["id"], c["function"]["name"], c["function"].get("arguments"))
-                                for c in m.get("tool_calls") or []])
-                for m in rec["messages"]]
+        try:
+            msgs = [Msg(role=m["role"], content=text(m.get("content")), tool_call_id=m.get("tool_call_id"),
+                        tool_calls=[(c["id"], c["function"]["name"], c["function"].get("arguments"))
+                                    for c in m.get("tool_calls") or []])
+                    for m in rec["messages"]]
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise ValueError(f"{src}:{n}: not an OpenAI-style chat record ({type(exc).__name__}: {exc})") from exc
         out.append(build(msgs, rec.get("id") or f"{Path(src).stem}-{n}", "openai-chat", rec.get("model")))
     return out

@@ -77,7 +77,8 @@ def _write_atomic(dir_fd: int, filename: str, payload: bytes) -> None:
     fd: int | None = None
     tmp_name: str | None = None
     for _ in range(16):
-        candidate = f".tmp-{secrets.token_hex(8)}.json"
+        # No .json suffix: load_dir must not read a file left by a killed conversion.
+        candidate = f".tmp-{secrets.token_hex(8)}"
         try:
             fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
             tmp_name = candidate
@@ -103,12 +104,21 @@ def _write_atomic(dir_fd: int, filename: str, payload: bytes) -> None:
                 pass
 
 
+def _inode(dir_fd: int, filename: str) -> tuple[int, int] | None:
+    try:
+        st = os.lstat(filename, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    return st.st_dev, st.st_ino
+
+
 def convert(src: Path, fmt: str, out_dir: Path, prompt: str | None = None,
             task_id: str | None = None) -> list[Path]:
     out_dir = Path(out_dir)
     dir_fd = _open_out_dir(out_dir)
     written = []
     seen = set()
+    inodes: set[tuple[int, int]] = set()
     try:
         for t in iter_trajectories(src, fmt, prompt, task_id):
             tid = atif.traj_id(t, Path(src))
@@ -122,8 +132,15 @@ def convert(src: Path, fmt: str, out_dir: Path, prompt: str | None = None,
                 json.dumps(t.model_dump(mode="json", exclude_none=True), indent=2, ensure_ascii=False, allow_nan=False)
                 + "\n"
             ).encode("utf-8")
+            # load_dir refuses a whole directory over one oversized file, so never write one.
+            if len(payload) > atif.MAX_BYTES:
+                raise ValueError(f"trajectory {tid!r} is {len(payload)} bytes as ATIF; the limit is {atif.MAX_BYTES}")
+            # On a case-insensitive filesystem "Run" and "run" are the same file.
+            if _inode(dir_fd, fname) in inodes:
+                raise ValueError(f"trajectory ID {tid!r} names the same file as another trajectory in this conversion")
             _write_atomic(dir_fd, fname, payload)
             atif.load(Path(fname), dir_fd=dir_fd)
+            inodes.add(_inode(dir_fd, fname))
             written.append(out_dir / fname)
     finally:
         os.close(dir_fd)

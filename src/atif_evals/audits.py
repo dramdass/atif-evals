@@ -479,7 +479,7 @@ def _load_audit_inputs(src: Path) -> tuple[list[tuple[str, str, str, float | Non
     try:
         with os.scandir(dir_fd) as entries:
             names = sorted(e.name for e in entries)
-        json_names = [n for n in names if n.endswith(".json") and n not in ("config.json", "result.json")]
+        json_names = [n for n in names if n.endswith(".json") and n not in ("config.json", "result.json", "lock.json")]
     finally:
         os.close(dir_fd)
 
@@ -502,7 +502,7 @@ def _load_audit_inputs(src: Path) -> tuple[list[tuple[str, str, str, float | Non
         return items, coverage
 
     # Fall back to Harbor job conversion in-memory (no disk writes, no symlinks).
-    from .convert.harbor_job import load as load_harbor_job
+    from .convert.harbor_job import convert as load_harbor_job
 
     trajs = load_harbor_job(src)
     coverage["discovered"] = len(trajs)
