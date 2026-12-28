@@ -4,6 +4,11 @@ Each recipe converts a harness's session to ATIF when the session ends, and
 writes it to the project's `atif/` directory. A project opts in by creating
 that directory. Projects without it are left alone.
 
+A transcript holds whatever the agent read or printed, including secrets.
+Nothing is redacted. The Claude Code and Pi recipes add `atif/.gitignore` so
+git ignores the captures. To commit some of them, review them first and edit
+that file; the recipes don't overwrite it.
+
 The recipes run the CLI through `uvx`, pinned to a release. Set
 `ATIF_EVALS_CMD=atif-evals` to run a local install instead.
 

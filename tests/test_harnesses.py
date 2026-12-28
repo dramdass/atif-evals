@@ -1,8 +1,13 @@
 import json
 import os
+import re
+import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from conftest import FIX
 
@@ -31,7 +36,6 @@ def test_claude_hook_noop_without_atif_dir(tmp_path):
 
 
 def test_claude_hook_handles_spaces_in_paths(tmp_path):
-    import shutil
     src_dir = tmp_path / "my logs"
     src_dir.mkdir()
     transcript = src_dir / "my session.jsonl"
@@ -87,3 +91,39 @@ def test_claude_hook_rejects_symlinks_and_disables_globbing(tmp_path):
                        capture_output=True, env=env, cwd=proj3, timeout=30)
     assert r.returncode == 0
     assert json.loads(args_file.read_text())[0] == "*.txt"
+
+
+def test_claude_hook_keeps_captures_private_and_out_of_git(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    out = tmp_path / "atif"
+    out.mkdir()
+    assert run_hook(tmp_path).returncode == 0
+    status = subprocess.run(["git", "-C", str(tmp_path), "status", "--porcelain", "-uall"],
+                            capture_output=True, text=True, check=True)
+    assert status.stdout == ""
+    assert stat.S_IMODE((out / ".capture.log").stat().st_mode) == 0o600
+    (out / ".gitignore").write_text("mine\n")
+    run_hook(tmp_path)
+    assert (out / ".gitignore").read_text() == "mine\n"
+
+
+def _node_runs_typescript():
+    node = shutil.which("node")
+    if not node:
+        return False
+    version = subprocess.run([node, "--version"], capture_output=True, text=True).stdout
+    return int(re.match(r"v(\d+)", version).group(1)) >= 24
+
+
+@pytest.mark.skipif(not _node_runs_typescript(), reason="needs node 24 or later")
+def test_pi_extension_ignores_captures_and_survives_a_missing_command(tmp_path):
+    (tmp_path / "atif").mkdir()
+    ext = shutil.copy(HOOK.parents[1] / "pi" / "atif-capture.ts", tmp_path / "ext.ts")
+    script = tmp_path / "run.mjs"
+    script.write_text(
+        f"import ext from {json.dumps(str(ext))};\nlet fn;ext({{on:(_,f)=>fn=f}});\n"
+        f"await fn({{}},{{cwd:{json.dumps(str(tmp_path))},sessionManager:{{getSessionFile:()=>'s.jsonl'}}}});\n")
+    r = subprocess.run(["node", str(script)], capture_output=True, text=True, timeout=30,
+                       env={"PATH": str(Path(shutil.which("node")).parent), "ATIF_EVALS_CMD": "no-such-command-here"})
+    assert r.returncode == 0, r.stderr
+    assert (tmp_path / "atif" / ".gitignore").read_text() == "*\n"
