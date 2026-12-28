@@ -29,10 +29,10 @@ def _ci(flags_by_task: dict[str, list[int]], n_boot: int, seed: int) -> tuple[fl
 
 
 def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outcome: str = "all",
-              given: str | None = None, n_boot: int = 1000, seed: int = 0) -> list[dict]:
+              given: str | None = None, n_boot: int = 1000, seed: int = 0, *, _log=None) -> list[dict]:
     """Rates per group and mode. outcome keeps only runs the verifier failed or passed; given keeps
     only runs where that mode was flagged, so rates read as "of the runs that did <given>"."""
-    log = atif.read_local_eval_log(log_path)
+    log = _log if _log is not None else atif.read_local_eval_log(log_path)
     cal = None
     if calibration is not None:
         try:
@@ -95,9 +95,9 @@ def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outc
     return rows
 
 
-def reliability_by_group(log_path, by: str = "agent", n_boot: int = 1000, seed: int = 0) -> dict[str, dict]:
+def reliability_by_group(log_path, by: str = "agent", n_boot: int = 1000, seed: int = 0, *, _log=None) -> dict[str, dict]:
     """Compute multi-trial pass@k, pass^k, and task consistency per group from an Inspect log."""
-    log = atif.read_local_eval_log(log_path)
+    log = _log if _log is not None else atif.read_local_eval_log(log_path)
     passes: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     for s in log.samples or []:
         md = s.metadata or {}
@@ -163,9 +163,10 @@ def coverage(
     *,
     by: str = "agent",
     ignore_modes: tuple[str, ...] = ("declared-done",),
+    _log=None,
 ) -> list[dict]:
     """Failure-mode coverage: share of verifier-failed runs explained by at least one failure mode."""
-    log = atif.read_local_eval_log(log_path)
+    log = _log if _log is not None else atif.read_local_eval_log(log_path)
     ignored = set(ignore_modes)
     buckets: dict[str, dict] = {}
     for s in log.samples or []:
@@ -210,9 +211,9 @@ def format_coverage(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def lift(log_path, *, by: str = "agent", ignore_modes: tuple[str, ...] = ()) -> list[dict]:
+def lift(log_path, *, by: str = "agent", ignore_modes: tuple[str, ...] = (), _log=None) -> list[dict]:
     """Conditional failure lift: P(verifier-failed | mode) vs P(verifier-failed | not mode)."""
-    log = atif.read_local_eval_log(log_path)
+    log = _log if _log is not None else atif.read_local_eval_log(log_path)
     ignored = set(ignore_modes)
     grouped: dict[str, list[tuple[int, dict[str, int]]]] = defaultdict(list)
     modes_seen: dict[str, set[str]] = defaultdict(set)
@@ -229,11 +230,13 @@ def lift(log_path, *, by: str = "agent", ignore_modes: tuple[str, ...] = ()) -> 
     rows = []
     for group in sorted(grouped):
         items = grouped[group]
-        n = len(items)
-        base_rate = sum(f for f, _ in items) / n
         for mode in sorted(modes_seen[group]):
             flagged = [f for f, m in items if m.get(mode) == 1]
             clean = [f for f, m in items if m.get(mode) == 0]
+            scored_n = len(flagged) + len(clean)
+            if scored_n == 0:
+                continue
+            base_rate = (sum(flagged) + sum(clean)) / scored_n
             p_flag = (sum(flagged) / len(flagged)) if flagged else None
             p_clean = (sum(clean) / len(clean)) if clean else None
             lift_val = (p_flag / base_rate) if (p_flag is not None and base_rate > 0) else None
@@ -248,7 +251,7 @@ def lift(log_path, *, by: str = "agent", ignore_modes: tuple[str, ...] = ()) -> 
                 {
                     "group": group,
                     "mode": mode,
-                    "n": n,
+                    "n": scored_n,
                     "n_flagged": len(flagged),
                     "base_fail_rate": base_rate,
                     "p_fail_given_mode": p_flag,

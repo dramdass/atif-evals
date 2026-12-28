@@ -28,8 +28,9 @@ def _extract_by_mode(
     by: str = "agent",
     group_filter: str | None = None,
     given: str | None = None,
+    _log=None,
 ) -> dict[str, dict[str, list[int]]]:
-    log = atif.read_local_eval_log(log_path)
+    log = _log if _log is not None else atif.read_local_eval_log(log_path)
     out: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     for s in log.samples or []:
         md = s.metadata or {}
@@ -60,6 +61,8 @@ def compare_logs(
     n_boot: int = 2000,
     n_perm: int = 10_000,
     seed: int = 0,
+    _log_a=None,
+    _log_b=None,
 ) -> dict:
     """Compare condition B vs condition A on shared tasks across every scored mode.
 
@@ -74,13 +77,17 @@ def compare_logs(
             raise ValueError("--a and --b must name two distinct groups")
         src_b = log_a
         label_a, label_b = group_a, group_b
+        loaded_a = _log_a if _log_a is not None else atif.read_local_eval_log(Path(log_a))
+        loaded_b = loaded_a
     else:
         src_b = log_b
         label_a = group_a or Path(log_a).name
         label_b = group_b or Path(log_b).name
+        loaded_a = _log_a if _log_a is not None else atif.read_local_eval_log(Path(log_a))
+        loaded_b = _log_b if _log_b is not None else atif.read_local_eval_log(Path(src_b))
 
-    data_a = _extract_by_mode(Path(log_a), by=by, group_filter=group_a, given=given)
-    data_b = _extract_by_mode(Path(src_b), by=by, group_filter=group_b, given=given)
+    data_a = _extract_by_mode(Path(log_a), by=by, group_filter=group_a, given=given, _log=loaded_a)
+    data_b = _extract_by_mode(Path(src_b), by=by, group_filter=group_b, given=given, _log=loaded_b)
 
     modes = sorted(set(data_a) | set(data_b))
     rows: list[dict] = []
@@ -133,6 +140,21 @@ def format_comparison(doc: dict) -> str:
     return "\n".join(lines)
 
 
+def _validate_drop(name: str, value: object) -> float:
+    if not stats._is_prob(value):
+        raise ValueError(f"{name} must be a finite number in [0, 1], got {value!r}")
+    return float(value)
+
+
+def _sample_key_sort(key: tuple[str, object]) -> tuple[str, int, int, int, str]:
+    sid, epoch = key
+    if epoch is None:
+        return (sid, 0, 0, 0, "")
+    if isinstance(epoch, int) and not isinstance(epoch, bool):
+        return (sid, 1, 0, epoch, "")
+    return (sid, 1, 1, 0, str(epoch))
+
+
 def distill_check(
     log_judge: Path | str,
     log_code: Path | str,
@@ -142,54 +164,72 @@ def distill_check(
     max_tnr_drop: float = 0.05,
 ) -> list[dict]:
     """Verify whether deterministic code checks match or beat an LLM judge on labeled runs."""
-    from .calibrate import _rates_from_log
+    max_tpr_drop = _validate_drop("max_tpr_drop", max_tpr_drop)
+    max_tnr_drop = _validate_drop("max_tnr_drop", max_tnr_drop)
 
     lj = atif.read_local_eval_log(log_judge)
     lc = atif.read_local_eval_log(log_code)
-    rj = _rates_from_log(lj, split)
-    rc = _rates_from_log(lc, split)
 
-    j_map: dict[str, dict[str, tuple[int, str | None]]] = defaultdict(dict)
-    c_map: dict[str, dict[str, tuple[int, str | None]]] = defaultdict(dict)
-    for s in lj.samples or []:
-        for m, sc in (s.scores or {}).items():
-            md = sc.metadata or {}
-            if split != "all" and md.get("split") != split:
-                continue
-            j_map[m][str(s.id)] = (1 if sc.value == 1 else 0, md.get("label"))
-    for s in lc.samples or []:
-        for m, sc in (s.scores or {}).items():
-            md = sc.metadata or {}
-            if split != "all" and md.get("split") != split:
-                continue
-            c_map[m][str(s.id)] = (1 if sc.value == 1 else 0, md.get("label"))
+    j_map: dict[str, dict[tuple[str, object], tuple[int, str | None]]] = defaultdict(dict)
+    c_map: dict[str, dict[tuple[str, object], tuple[int, str | None]]] = defaultdict(dict)
+    for log_name, log_obj, target_map in (("judge", lj, j_map), ("code", lc, c_map)):
+        for s in log_obj.samples or []:
+            key = (str(s.id), getattr(s, "epoch", None))
+            for m, sc in (s.scores or {}).items():
+                md = sc.metadata or {}
+                if split != "all" and md.get("split") != split:
+                    continue
+                if key in target_map[m]:
+                    raise ValueError(f"duplicate sample key {key!r} for mode {m!r} in {log_name} log")
+                target_map[m][key] = (1 if sc.value == 1 else 0, md.get("label"))
 
     rows: list[dict] = []
     for mode in sorted(set(j_map) & set(c_map)):
-        shared_ids = sorted(set(j_map[mode]) & set(c_map[mode]))
-        if not shared_ids:
+        shared_keys = sorted(set(j_map[mode]) & set(c_map[mode]), key=_sample_key_sort)
+        if not shared_keys:
             continue
+        has_multi_epoch = len({k[0] for k in shared_keys}) < len(shared_keys)
         agree = 0
+        j_tp = j_fn = j_tn = j_fp = 0
+        c_tp = c_fn = c_tn = c_fp = 0
         code_better: list[str] = []
         judge_better: list[str] = []
         unlabeled_disagree: list[str] = []
-        for sid in shared_ids:
-            jv, jlbl = j_map[mode][sid]
-            cv, clbl = c_map[mode][sid]
+        for key in shared_keys:
+            jv, jlbl = j_map[mode][key]
+            cv, clbl = c_map[mode][key]
+            if jlbl is not None and clbl is not None and jlbl != clbl:
+                raise ValueError(
+                    f"conflicting labels for mode {mode!r} sample {key!r}: judge={jlbl!r}, code={clbl!r}"
+                )
             lbl = clbl if clbl is not None else jlbl
+            if lbl == "fail":
+                j_tp += jv
+                j_fn += 1 - jv
+                c_tp += cv
+                c_fn += 1 - cv
+            elif lbl == "pass":
+                j_fp += jv
+                j_tn += 1 - jv
+                c_fp += cv
+                c_tn += 1 - cv
             if jv == cv:
                 agree += 1
                 continue
+            disp = f"{key[0]}@epoch{key[1]}" if (has_multi_epoch and key[1] is not None) else key[0]
             if lbl == "fail":
-                (code_better if cv == 1 else judge_better).append(sid)
+                (code_better if cv == 1 else judge_better).append(disp)
             elif lbl == "pass":
-                (code_better if cv == 0 else judge_better).append(sid)
+                (code_better if cv == 0 else judge_better).append(disp)
             else:
-                unlabeled_disagree.append(sid)
+                unlabeled_disagree.append(disp)
 
-        jr, cr = rj.get(mode), rc.get(mode)
-        jtpr, jtnr = (jr.tpr, jr.tnr) if jr else (None, None)
-        ctpr, ctnr = (cr.tpr, cr.tnr) if cr else (None, None)
+        n_pos = j_tp + j_fn
+        n_neg = j_tn + j_fp
+        jtpr = (j_tp / n_pos) if n_pos else None
+        jtnr = (j_tn / n_neg) if n_neg else None
+        ctpr = (c_tp / n_pos) if n_pos else None
+        ctnr = (c_tn / n_neg) if n_neg else None
         dtpr = (ctpr - jtpr) if (ctpr is not None and jtpr is not None) else None
         dtnr = (ctnr - jtnr) if (ctnr is not None and jtnr is not None) else None
 
@@ -203,8 +243,8 @@ def distill_check(
         rows.append(
             {
                 "mode": mode,
-                "n_shared": len(shared_ids),
-                "agreement": agree / len(shared_ids),
+                "n_shared": len(shared_keys),
+                "agreement": agree / len(shared_keys),
                 "judge_tpr": jtpr,
                 "judge_tnr": jtnr,
                 "code_tpr": ctpr,

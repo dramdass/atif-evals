@@ -93,9 +93,18 @@ def rates(log_path, split: str) -> dict[str, ModeRates]:
 
 
 def corrected(observed: float, tpr: float | None, tnr: float | None) -> float | None:
-    if tpr is None or tnr is None or tpr + tnr <= 1:
+    if not stats._is_prob(observed):
+        raise ValueError(f"observed must be a finite number in [0, 1], got {observed!r}")
+    if tpr is not None and not stats._is_prob(tpr):
+        raise ValueError(f"tpr must be a finite number in [0, 1], got {tpr!r}")
+    if tnr is not None and not stats._is_prob(tnr):
+        raise ValueError(f"tnr must be a finite number in [0, 1], got {tnr!r}")
+    if tpr is None or tnr is None:
         return None
-    return min(1.0, max(0.0, (observed + tnr - 1) / (tpr + tnr - 1)))
+    obs_f, tpr_f, tnr_f = float(observed), float(tpr), float(tnr)
+    if tpr_f + tnr_f <= 1.0:
+        return None
+    return min(1.0, max(0.0, (obs_f + tnr_f - 1.0) / (tpr_f + tnr_f - 1.0)))
 
 
 def calibrate(log_path, base: Path, split: str) -> dict[str, ModeRates]:
@@ -199,6 +208,15 @@ def unlabeled_rates(log_path, calibration: Path, *, n_boot: int = 1000, seed: in
     return out
 
 
+def _validate_target_hw(target_half_width: object) -> float:
+    if isinstance(target_half_width, bool) or not isinstance(target_half_width, (int, float)):
+        raise ValueError(f"target_half_width must be a finite number in (0, 1], got {target_half_width!r}")
+    val = float(target_half_width)
+    if not math.isfinite(val) or val <= 0.0 or val > 1.0:
+        raise ValueError(f"target_half_width must be a finite number in (0, 1], got {target_half_width!r}")
+    return val
+
+
 def calibration_for(cal: dict, mode: str, digest: str | None, grader: str | None) -> tuple[dict | None, str]:
     """The calibration entry for a mode if it applies to this run, else None and why not."""
     modes = cal.get("modes") if isinstance(cal, dict) else None
@@ -209,6 +227,20 @@ def calibration_for(cal: dict, mode: str, digest: str | None, grader: str | None
         return None, "check or prompt hash differs from calibration.json"
     if cal.get("grader_model") != grader:
         return None, f"grader {grader} differs from calibrated {cal.get('grader_model')}"
+    tpr = c.get("tpr")
+    tnr = c.get("tnr")
+    if tpr is not None and not stats._is_prob(tpr):
+        return None, "invalid calibration tpr in calibration.json"
+    if tnr is not None and not stats._is_prob(tnr):
+        return None, "invalid calibration tnr in calibration.json"
+    n_pos = c.get("n_pos")
+    n_neg = c.get("n_neg")
+    if n_pos is not None:
+        if not stats._is_nonneg_int(n_pos) or (tpr is not None and n_pos <= 0):
+            return None, "invalid calibration n_pos in calibration.json"
+    if n_neg is not None:
+        if not stats._is_nonneg_int(n_neg) or (tnr is not None and n_neg <= 0):
+            return None, "invalid calibration n_neg in calibration.json"
     return c, ""
 
 
@@ -230,20 +262,37 @@ def power_plan(
     max_additional: int = 2000,
 ) -> dict:
     """Delta-method Rogan-Gladen CI half-width and label-budget recommendation."""
-    if tpr is None or tnr is None or tpr + tnr <= 1.0 or n_pos <= 0 or n_neg <= 0 or n_eval <= 0:
+    if tpr is not None and not stats._is_prob(tpr):
+        raise ValueError(f"tpr must be a finite number in [0, 1], got {tpr!r}")
+    if tnr is not None and not stats._is_prob(tnr):
+        raise ValueError(f"tnr must be a finite number in [0, 1], got {tnr!r}")
+    if not stats._is_nonneg_int(n_pos):
+        raise ValueError(f"n_pos must be a non-negative integer, got {n_pos!r}")
+    if not stats._is_nonneg_int(n_neg):
+        raise ValueError(f"n_neg must be a non-negative integer, got {n_neg!r}")
+    if not stats._is_prob(observed):
+        raise ValueError(f"observed must be a finite number in [0, 1], got {observed!r}")
+    if not stats._is_pos_int(n_eval):
+        raise ValueError(f"n_eval must be a positive integer, got {n_eval!r}")
+    target_hw = _validate_target_hw(target_half_width)
+    if not stats._is_nonneg_int(max_additional):
+        raise ValueError(f"max_additional must be a non-negative integer, got {max_additional!r}")
+
+    if tpr is None or tnr is None or float(tpr) + float(tnr) <= 1.0 or n_pos == 0 or n_neg == 0:
         return {
             "achievable": False,
             "current_half_width": None,
-            "target_half_width": target_half_width,
+            "target_half_width": target_hw,
             "add_pos": None,
             "add_neg": None,
             "bottleneck": "insufficient calibration labels or chance-level scorer",
         }
-    denom = tpr + tnr - 1.0
-    theta = min(1.0, max(0.0, (observed + tnr - 1.0) / denom))
-    p_eff = min(max(observed, 0.02), 0.98)
-    tpr_eff = min(max(tpr, 0.5 / (n_pos + 1)), 1.0 - 0.5 / (n_pos + 1))
-    tnr_eff = min(max(tnr, 0.5 / (n_neg + 1)), 1.0 - 0.5 / (n_neg + 1))
+    tpr_f, tnr_f, obs_f = float(tpr), float(tnr), float(observed)
+    denom = tpr_f + tnr_f - 1.0
+    theta = min(1.0, max(0.0, (obs_f + tnr_f - 1.0) / denom))
+    p_eff = min(max(obs_f, 0.02), 0.98)
+    tpr_eff = min(max(tpr_f, 0.5 / (n_pos + 1)), 1.0 - 0.5 / (n_pos + 1))
+    tnr_eff = min(max(tnr_f, 0.5 / (n_neg + 1)), 1.0 - 0.5 / (n_neg + 1))
     theta_eff = min(max(theta, 0.05), 0.95)
 
     def _var_terms(np_cur: int, nn_cur: int) -> tuple[float, float, float]:
@@ -261,35 +310,35 @@ def power_plan(
     cur_hw = 1.96 * math.sqrt(ve0 + vp0 + vn0)
     bottleneck = max((("eval_runs", ve0), ("positive_labels", vp0), ("negative_labels", vn0)), key=lambda x: x[1])[0]
     floor_hw = 1.96 * math.sqrt(ve0)
-    if cur_hw <= target_half_width:
+    if cur_hw <= target_hw:
         return {
             "achievable": True,
             "current_half_width": round(cur_hw, 4),
-            "target_half_width": target_half_width,
+            "target_half_width": target_hw,
             "add_pos": 0,
             "add_neg": 0,
             "bottleneck": bottleneck,
         }
-    if floor_hw >= target_half_width:
+    if floor_hw >= target_hw:
         return {
             "achievable": False,
             "current_half_width": round(cur_hw, 4),
-            "target_half_width": target_half_width,
+            "target_half_width": target_hw,
             "add_pos": None,
             "add_neg": None,
             "bottleneck": "eval_runs",
         }
     ap = an = 0
-    while _hw(n_pos + ap, n_neg + an) > target_half_width and (ap + an) < max_additional:
+    while _hw(n_pos + ap, n_neg + an) > target_hw and (ap + an) < max_additional:
         if _hw(n_pos + ap + 1, n_neg + an) <= _hw(n_pos + ap, n_neg + an + 1):
             ap += 1
         else:
             an += 1
-    achieved = _hw(n_pos + ap, n_neg + an) <= target_half_width
+    achieved = _hw(n_pos + ap, n_neg + an) <= target_hw
     return {
         "achievable": achieved,
         "current_half_width": round(cur_hw, 4),
-        "target_half_width": target_half_width,
+        "target_half_width": target_hw,
         "add_pos": ap if achieved else None,
         "add_neg": an if achieved else None,
         "bottleneck": bottleneck,
@@ -297,6 +346,8 @@ def power_plan(
 
 
 def print_rates(r: dict[str, ModeRates], *, show_power: bool = False, target_hw: float = 0.06) -> None:
+    if show_power:
+        target_hw = _validate_target_hw(target_hw)
     hdr = (
         f"{'mode':<40} {'TPR':>6} {'TNR':>6} {'TP':>4} {'FN':>4} {'TN':>4} {'FP':>4} "
         f"{'J':>5} {'kappa':>6} {'MCC':>6} {'TPR 95% CI':>11} {'TNR 95% CI':>11}"

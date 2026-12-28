@@ -5,6 +5,9 @@ import base64
 import hashlib
 import html
 import os
+import secrets
+import stat
+import sys
 from pathlib import Path
 
 from . import __version__, atif
@@ -58,10 +61,13 @@ def render_eval_card_html(
     include_transitions: bool = True,
 ) -> str:
     """Render a self-contained, CSP-hardened HTML diagnostic Eval Card from an Inspect log."""
-    rows = breakdown(log_path, calibration=calibration, by=by)
-    cov_rows = coverage(log_path, by=by)
-    lift_rows = lift(log_path, by=by)
-    rel_map = reliability_by_group(log_path, by=by)
+    if eval_dir is not None and Path(eval_dir).is_symlink():
+        raise atif.AtifError(f"{eval_dir}: eval_dir must not be a symlink")
+    log = atif.read_local_eval_log(log_path)
+    rows = breakdown(log_path, calibration=calibration, by=by, _log=log)
+    cov_rows = coverage(log_path, by=by, _log=log)
+    lift_rows = lift(log_path, by=by, _log=log)
+    rel_map = reliability_by_group(log_path, by=by, _log=log)
     cmp_doc: dict | None = None
     if compare_log is not None or (group_a and group_b):
         cmp_doc = compare_logs(
@@ -70,14 +76,20 @@ def render_eval_card_html(
             group_a=group_a,
             group_b=group_b,
             by=by,
+            _log_a=log,
         )
 
     trans_rep: dict | None = None
     if include_transitions:
         try:
-            trans_rep = phase_transitions(log_path, eval_dir=eval_dir)
-        except atif.AtifError:
+            trans_rep = phase_transitions(log_path, eval_dir=eval_dir, _log=log)
+        except FileNotFoundError:
             trans_rep = None
+        except atif.AtifError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                trans_rep = None
+            else:
+                raise
 
     total_runs = sum(r["total"] for r in cov_rows) or max((r["n"] for r in rows), default=0)
     total_failed = sum(r["failed"] for r in cov_rows)
@@ -243,32 +255,169 @@ def render_eval_card_html(
     return "\n".join(parts)
 
 
+def _step_mkdir_nofollow(cur_fd: int, part: str, label: Path) -> int:
+    """Open child directory `part` under `cur_fd` without following symlinks, creating it if missing."""
+    try:
+        st = os.lstat(part, dir_fd=cur_fd)
+        if stat.S_ISLNK(st.st_mode):
+            raise atif.AtifError(f"{label}: refusing to traverse symlink directory")
+    except FileNotFoundError:
+        try:
+            os.mkdir(part, dir_fd=cur_fd)
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise atif.AtifError(f"{label}: {exc}") from exc
+    except OSError as exc:
+        raise atif.AtifError(f"{label}: {exc}") from exc
+    return atif.open_dir_nofollow(part, dir_fd=cur_fd)
+
+
+def _open_parent_dir_nofollow(parent: Path) -> int:
+    """Create missing parent directories without following symlinks and return open dir_fd."""
+    parent = Path(parent)
+    if str(parent) == "":
+        parent = Path(".")
+
+    if ".." not in parent.parts:
+        if parent.is_absolute():
+            anchor = Path(parent.anchor)
+            cur_fd = atif.open_dir_nofollow(anchor)
+            cur = anchor
+            parts = list(parent.parts[1:])
+        else:
+            cur_fd = atif.open_dir_nofollow(Path("."))
+            cur = Path(".")
+            parts = list(parent.parts)
+        try:
+            for idx, part in enumerate(parts):
+                if part in ("", "."):
+                    continue
+                if (
+                    idx == 0
+                    and parent.is_absolute()
+                    and sys.platform == "darwin"
+                    and cur == Path("/")
+                    and part in ("tmp", "var", "etc")
+                ):
+                    try:
+                        if os.readlink(part, dir_fd=cur_fd) == f"private/{part}":
+                            priv_fd = atif.open_dir_nofollow("private", dir_fd=cur_fd)
+                            os.close(cur_fd)
+                            cur_fd = priv_fd
+                            cur = Path("/private")
+                    except OSError:
+                        pass
+                nxt_fd = _step_mkdir_nofollow(cur_fd, part, cur / part)
+                os.close(cur_fd)
+                cur_fd = nxt_fd
+                cur = cur / part
+            return cur_fd
+        except BaseException:
+            os.close(cur_fd)
+            raise
+
+    missing: list[str] = []
+    cur = parent
+    while True:
+        try:
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode):
+                raise atif.AtifError(f"{cur}: refusing to traverse symlink directory")
+            break
+        except FileNotFoundError:
+            name = cur.name
+            if name in ("", ".", ".."):
+                raise atif.AtifError(f"{parent}: invalid parent directory")
+            missing.append(name)
+            nxt = cur.parent
+            if nxt == cur:
+                raise atif.AtifError(f"{parent}: parent directory does not exist")
+            cur = nxt
+        except OSError as exc:
+            raise atif.AtifError(f"{cur}: {exc}") from exc
+
+    cur_fd = atif.open_dir_nofollow(cur)
+    try:
+        for part in reversed(missing):
+            nxt_fd = _step_mkdir_nofollow(cur_fd, part, cur / part)
+            os.close(cur_fd)
+            cur_fd = nxt_fd
+            cur = cur / part
+        return cur_fd
+    except BaseException:
+        os.close(cur_fd)
+        raise
+
+
 def write_eval_card(out_path: Path, html_text: str) -> Path:
     """Atomically write an HTML Eval Card without following symlinks."""
     out_path = Path(out_path)
-    if out_path.is_symlink():
-        raise atif.AtifError(f"{out_path}: refusing to write through symlink")
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out_path.parent / f".{out_path.name}.tmp.{os.getpid()}"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-    if hasattr(os, "O_NOFOLLOW"):
-        flags |= os.O_NOFOLLOW
-    fd = os.open(tmp, flags, 0o644)
+    fname = out_path.name
+    if fname in ("", ".", ".."):
+        raise atif.AtifError(f"{out_path}: output path must name a regular file")
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise atif.AtifError("secure local file output requires POSIX O_NOFOLLOW")
+
+    dir_fd = _open_parent_dir_nofollow(out_path.parent)
+    fd: int | None = None
+    tmp_name: str | None = None
     try:
+        try:
+            st = os.lstat(fname, dir_fd=dir_fd)
+            if stat.S_ISLNK(st.st_mode):
+                raise atif.AtifError(f"{out_path}: refusing to write through symlink")
+            if stat.S_ISDIR(st.st_mode):
+                raise atif.AtifError(f"{out_path}: refusing to overwrite directory")
+            if not stat.S_ISREG(st.st_mode):
+                raise atif.AtifError(f"{out_path}: refusing to overwrite non-regular file")
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise atif.AtifError(f"{out_path}: {exc}") from exc
+
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        for _ in range(16):
+            candidate = f".tmp-{secrets.token_hex(8)}"
+            try:
+                fd = os.open(candidate, flags, 0o644, dir_fd=dir_fd)
+                tmp_name = candidate
+                break
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                raise atif.AtifError(f"{out_path}: {exc}") from exc
+        if fd is None or tmp_name is None:
+            raise atif.AtifError(f"{out_path}: unable to allocate temporary output file")
+
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fd = -1
+            fd = None
             fh.write(html_text)
             fh.flush()
             os.fsync(fh.fileno())
-        if out_path.is_symlink():
-            raise atif.AtifError(f"{out_path}: refusing to replace symlink")
-        os.replace(tmp, out_path)
-    except Exception:
-        if fd >= 0:
-            os.close(fd)
+
         try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
+            st = os.lstat(fname, dir_fd=dir_fd)
+            if stat.S_ISLNK(st.st_mode):
+                raise atif.AtifError(f"{out_path}: refusing to replace symlink")
+            if stat.S_ISDIR(st.st_mode):
+                raise atif.AtifError(f"{out_path}: refusing to replace directory")
+            if not stat.S_ISREG(st.st_mode):
+                raise atif.AtifError(f"{out_path}: refusing to replace non-regular file")
+        except FileNotFoundError:
             pass
-        raise
+
+        os.replace(tmp_name, fname, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        tmp_name = None
+    except OSError as exc:
+        raise atif.AtifError(f"{out_path}: {exc}") from exc
+    finally:
+        if fd is not None:
+            os.close(fd)
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            except OSError:
+                pass
+        os.close(dir_fd)
     return out_path

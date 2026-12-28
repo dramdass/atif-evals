@@ -167,7 +167,7 @@ def test_coverage_lift_transitions_suggest_unexplained_and_card(tmp_path, capsys
     out_bd = capsys.readouterr().out
     assert "coverage" in out_bd and "high-leverage" in out_bd
 
-    tr = diagnostics.phase_transitions(log)
+    tr = diagnostics.phase_transitions(log, eval_dir=ev)
     assert tr["runs_passed"] == 9 and tr["runs_failed"] == 7
     read_to_edit = next(e for e in tr["transitions"] if (e["from"], e["to"]) == ("READ", "EDIT"))
     read_to_plan = next(e for e in tr["transitions"] if (e["from"], e["to"]) == ("READ", "PLAN_CHECK"))
@@ -181,7 +181,7 @@ def test_coverage_lift_transitions_suggest_unexplained_and_card(tmp_path, capsys
     assert queued[0]["mode"] == "unexplained-failure"
 
     card_out = tmp_path / "eval_card.html"
-    assert main(["card", log, "--out", str(card_out), "--a", "baseline", "--b", "formal-plan"]) == 0
+    assert main(["card", log, "--out", str(card_out), "--eval-dir", str(ev), "--a", "baseline", "--b", "formal-plan"]) == 0
     html_txt = card_out.read_text(encoding="utf-8")
     assert "Content-Security-Policy" in html_txt
     assert "style-src 'sha256-" in html_txt
