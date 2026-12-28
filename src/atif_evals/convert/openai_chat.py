@@ -18,7 +18,7 @@ MAX_SESSION_BYTES = atif.MAX_SESSION_BYTES
 def convert(src: Path) -> list[Trajectory]:
     out = []
     raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
-    for n, line in enumerate(raw.decode("utf-8").splitlines(), 1):
+    for n, line in enumerate(atif.jsonl_lines(raw.decode("utf-8")), 1):
         if not line.strip():
             continue
         rec = atif.loads_strict_json(line)

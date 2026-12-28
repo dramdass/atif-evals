@@ -33,10 +33,42 @@ def _reject_nonfinite(value: str) -> None:
     raise ValueError(f"nonfinite JSON constant: {value}")
 
 
+# One JSON escape: a surrogate pair, a lone surrogate, or any other escaped character.
+_JSON_ESCAPE = re.compile(
+    r"\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}|(u[dD][89a-fA-F][0-9a-fA-F]{2})|.)", re.S)
+# str.splitlines() breaks on these, but JSON strings may hold them unescaped.
+_UNICODE_BREAKS = {0x85: "\\u0085", 0x2028: "\\u2028", 0x2029: "\\u2029"}
+
+
+def replace_lone_surrogates(text: str) -> str:
+    """Replace escaped lone surrogates in JSON text with U+FFFD.
+
+    Harnesses that cut strings by UTF-16 unit leave half an emoji behind. Python's parser accepts
+    it, but the result can't be encoded, hashed or served. Offsets don't move: one code point
+    replaces one.
+    """
+    if "\\ud" not in text and "\\uD" not in text:
+        return text
+    return _JSON_ESCAPE.sub(lambda m: "\\ufffd" if m.group(1) else m.group(0), text)
+
+
+def jsonl_lines(text: str) -> list[str]:
+    """Lines of JSONL text. Unlike str.splitlines(), only a newline ends a record."""
+    return text.split("\n")
+
+
+def escape_unicode_breaks(text: str) -> str:
+    """Escape raw U+0085, U+2028 and U+2029 in JSON text, for parsers that call str.splitlines()."""
+    return text.translate(_UNICODE_BREAKS)
+
+
 def loads_strict_json(raw: bytes | str):
     if isinstance(raw, bytes):
         raw = raw.decode("utf-8")
-    return json.loads(raw, parse_constant=_reject_nonfinite)
+    try:
+        return json.loads(replace_lone_surrogates(raw), parse_constant=_reject_nonfinite)
+    except RecursionError as exc:
+        raise ValueError("JSON is nested too deeply") from exc
 
 
 def open_dir_nofollow(path: Path | str, *, dir_fd: int | None = None) -> int:

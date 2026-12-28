@@ -244,7 +244,7 @@ def _samples(base: Path, split: str, trajectories: str | None) -> list[Sample]:
                                         "agent": agent, "reward": harbor.get("reward")}))
         return out
     raw_ds = atif.read_regular_bytes(base / "dataset.jsonl").decode("utf-8")
-    rows = [atif.loads_strict_json(l) for l in raw_ds.splitlines() if l.strip()]
+    rows = [atif.loads_strict_json(l) for l in atif.jsonl_lines(raw_ds) if l.strip()]
     if any(not r["metadata"].get("trajectory_sha256") for r in rows):
         raise atif.AtifError("trajectory digest missing; rebuild the benchmark")
     if len({r["id"] for r in rows}) != len(rows):

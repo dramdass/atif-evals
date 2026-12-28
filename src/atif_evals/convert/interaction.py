@@ -32,7 +32,7 @@ def claude_history(src: Path) -> list[Trajectory]:
     """Project indexed human display inputs, never paste contents or project paths."""
     sessions: dict[str, list[dict]] = defaultdict(list)
     raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
-    for line in raw.decode("utf-8").splitlines():
+    for line in atif.jsonl_lines(raw.decode("utf-8")):
         if not line.strip():
             continue
         try:
@@ -59,7 +59,7 @@ def antigravity(src: Path) -> list[Trajectory]:
     """Project documented explicit user/model messages; tool results are not reconstructed."""
     steps = []
     raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
-    for line in raw.decode("utf-8").splitlines():
+    for line in atif.jsonl_lines(raw.decode("utf-8")):
         if not line.strip():
             continue
         try:
@@ -92,7 +92,7 @@ def _validate_gemini_json(text: str) -> None:
         return
     except json.JSONDecodeError:
         pass
-    for line in text.splitlines():
+    for line in atif.jsonl_lines(text):
         stripped = line.strip()
         if not stripped:
             continue
@@ -108,7 +108,8 @@ def gemini(src: Path) -> list[Trajectory]:
 
     src = Path(src)
     raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
-    text = raw.decode("utf-8")
+    # Harbor's loader splits on every Unicode line break and skips the halves it can't parse.
+    text = atif.escape_unicode_breaks(atif.replace_lone_surrogates(raw.decode("utf-8")))
     _validate_gemini_json(text)
     with TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
@@ -118,7 +119,7 @@ def gemini(src: Path) -> list[Trajectory]:
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as handle:
                 fd = -1
-                handle.write(raw)
+                handle.write(text.encode("utf-8"))
         finally:
             if fd >= 0:
                 os.close(fd)

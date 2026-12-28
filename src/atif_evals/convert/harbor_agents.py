@@ -29,10 +29,15 @@ def _safe_session_component(sid: str) -> str:
     return sid
 
 
+def _read_session(src: Path) -> bytes:
+    text = atif.read_regular_bytes(src, MAX_SESSION_BYTES).decode("utf-8")
+    return atif.replace_lone_surrogates(text).encode("utf-8")
+
+
 def _session_id(src: Path, raw: bytes | None = None) -> str:
     """The session ID the log records, else the file name: never a temp-dir name."""
     data = raw if raw is not None else atif.read_regular_bytes(src, MAX_SESSION_BYTES)
-    for line in data.decode("utf-8").splitlines():
+    for line in atif.jsonl_lines(data.decode("utf-8")):
         try:
             e = atif.loads_strict_json(line)
         except json.JSONDecodeError:
@@ -48,7 +53,7 @@ def _session_id(src: Path, raw: bytes | None = None) -> str:
 def claude(src: Path) -> list[Trajectory]:
     from harbor.agents.installed.claude_code import ClaudeCode
 
-    raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
+    raw = _read_session(src)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         sess = tmp / "sessions" / _session_id(src, raw)
@@ -61,7 +66,7 @@ def claude(src: Path) -> list[Trajectory]:
 def pi(src: Path) -> list[Trajectory]:
     from harbor.agents.installed.pi import Pi
 
-    raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
+    raw = _read_session(src)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         sess = tmp / "pi" / "sessions"
@@ -74,7 +79,7 @@ def pi(src: Path) -> list[Trajectory]:
 def codex(src: Path) -> list[Trajectory]:
     from harbor.agents.installed.codex import Codex
 
-    raw = atif.read_regular_bytes(src, MAX_SESSION_BYTES)
+    raw = _read_session(src)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         sess = tmp / "sessions" / "2026" / "01" / "01"
