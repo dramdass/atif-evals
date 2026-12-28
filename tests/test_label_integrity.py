@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import atif_evals
-from atif_evals import atif, labels
+from atif_evals import labels
 from test_labels import matrix
 from test_quick_label import FINAL
 from test_review_server import get, post, srv  # noqa: F401
