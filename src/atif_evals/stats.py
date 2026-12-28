@@ -106,6 +106,23 @@ def clustered_rate_variance(flags_by_task: Mapping[str, Sequence[int | float]]) 
     return max(0.0, var)
 
 
+def _widen_degenerate(lo: float, hi: float, m: int, bound: float = 0.0) -> tuple[float, float]:
+    """Replace a zero-width bootstrap interval with a Wilson interval on the m tasks.
+
+    When every task has the same mean, resampling tasks can't produce any other value, so the
+    bootstrap reports certainty from one task or three. Values lie in [bound, 1].
+    """
+    if hi - lo > 1e-12 or not bound <= lo <= 1.0:
+        return lo, hi
+    span = 1.0 - bound
+    p, z2 = (lo - bound) / span, Z_95 * Z_95
+    mid = (p + z2 / (2 * m)) / (1 + z2 / m)
+    half = Z_95 * math.sqrt(p * (1 - p) / m + z2 / (4 * m * m)) / (1 + z2 / m)
+    low = 0.0 if p <= 0.0 else _clamp01(mid - half)
+    high = 1.0 if p >= 1.0 else _clamp01(mid + half)
+    return bound + span * low, bound + span * high
+
+
 def clustered_bootstrap_ci(
     values_by_task: Mapping[str, Sequence[int | float]],
     n_boot: int = 1000,
@@ -119,8 +136,7 @@ def clustered_bootstrap_ci(
     totals = [(len(values_by_task[t]), float(sum(values_by_task[t]))) for t in tasks]
     if len(tasks) == 1:
         n, s = totals[0]
-        mean = s / n
-        return mean, mean
+        return _widen_degenerate(s / n, s / n, 1)
     rng = random.Random(seed)
     m = len(totals)
     stats = []
@@ -135,7 +151,7 @@ def clustered_bootstrap_ci(
     stats.sort()
     lo_idx = max(0, min(n_boot - 1, int((alpha / 2.0) * (n_boot - 1))))
     hi_idx = max(0, min(n_boot - 1, int((1.0 - alpha / 2.0) * (n_boot - 1))))
-    return stats[lo_idx], stats[hi_idx]
+    return _widen_degenerate(stats[lo_idx], stats[hi_idx], m)
 
 
 def _regularized_rate_variance(rate: float, m: int) -> float:
@@ -304,18 +320,18 @@ def pass_pow_k(n: int, c: int, k: int) -> float | None:
     return math.comb(c, k) / math.comb(n, k)
 
 
-def _task_mean_bootstrap_ci(values: Sequence[float], n_boot: int, seed: int) -> tuple[float, float]:
+def _task_mean_bootstrap_ci(values: Sequence[float], n_boot: int, seed: int, bound: float = 0.0) -> tuple[float, float]:
     if not values:
         return 0.0, 0.0
     if len(values) == 1:
-        return values[0], values[0]
+        return _widen_degenerate(values[0], values[0], 1, bound)
     rng = random.Random(seed)
     m = len(values)
     means = []
     for _ in range(n_boot):
         means.append(sum(values[rng.randrange(m)] for _ in range(m)) / m)
     means.sort()
-    return means[int(0.025 * (n_boot - 1))], means[int(0.975 * (n_boot - 1))]
+    return _widen_degenerate(means[int(0.025 * (n_boot - 1))], means[int(0.975 * (n_boot - 1))], m, bound)
 
 
 def reliability_summary(
@@ -529,7 +545,7 @@ def compare_paired(
     mean_a = sum(means_a) / len(shared)
     mean_b = sum(means_b) / len(shared)
     delta = mean_b - mean_a
-    delta_ci = _task_mean_bootstrap_ci(deltas, n_boot=n_boot, seed=seed)
+    delta_ci = _task_mean_bootstrap_ci(deltas, n_boot=n_boot, seed=seed, bound=-1.0)
     p_value = _paired_sign_flip_pvalue(deltas, n_perm=n_perm, seed=seed + 1)
     eps = 1e-12
     wins_b = sum(1 for d in deltas if d > eps)

@@ -143,11 +143,17 @@ def _load_check(path: Path):
 REASK = "Answer PASS or FAIL alone on one line."
 
 
+_FAIL_WORDS = frozenset({"FAIL", "FAILS", "FAILED"})
+_PASS_WORDS = frozenset({"PASS", "PASSES", "PASSED"})
+
+
 def _verdict_from_judge(text: str) -> Verdict:
-    last = next((re.sub(r"[^A-Z]", "", l.upper()) for l in reversed(text.splitlines()) if l.strip()), "")
-    if last.startswith("FAIL"):
+    last = next((l for l in reversed(text.splitlines()) if l.strip()), "")
+    words = re.findall(r"[A-Z]+", last.upper())
+    # The line must open with the verdict and name only one, so "PASS or FAIL: FAIL" is asked again.
+    if words and words[0] in _FAIL_WORDS and not _PASS_WORDS.intersection(words):
         return Verdict(True, text)
-    if last.startswith("PASS"):
+    if words and words[0] in _PASS_WORDS and not _FAIL_WORDS.intersection(words):
         return Verdict(False, text)
     raise ValueError(f"judge answered neither PASS nor FAIL: {last[:80]!r}")
 
@@ -197,6 +203,8 @@ def mode_scorer(
             digest = hashlib.sha256(raw_prompt).hexdigest()[:16]
             template = raw_prompt.decode("utf-8")
             check = None
+        # A judge reads the description, so calibration must notice when it changes.
+        extra = {} if check else {"description_hash": hashlib.sha256(description.encode("utf-8")).hexdigest()[:16]}
 
         async def score(state: TaskState, target: Target) -> Score:
             t = _trajectory(state, base, allowed_root=allowed_root, allowed_paths=allowed_paths)
@@ -218,7 +226,7 @@ def mode_scorer(
             labeled = atif.loads_strict_json(target.text or "{}").get(mode) if target.text else None
             return Score(value=1 if v.failed else 0, explanation=v.explanation,
                          metadata={"mode": mode, "kind": kind, "hash": digest, "label": labeled,
-                                   "step_id": v.step_id, "split": state.metadata.get("split")})
+                                   "step_id": v.step_id, "split": state.metadata.get("split"), **extra})
         return score
     return _scorer()
 

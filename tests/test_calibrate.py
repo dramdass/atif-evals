@@ -98,7 +98,7 @@ def test_calibrate_and_unlabeled_rates_fail_closed_on_mixed_or_missing_hashes(tm
             )
             for i, h in enumerate(hashes)
         ]
-        return SimpleNamespace(eval=SimpleNamespace(model_roles={}), samples=samples)
+        return SimpleNamespace(status="success", eval=SimpleNamespace(model_roles={}), samples=samples)
 
     cal_path = tmp_path / "calibration.json"
     cal_path.write_text(json.dumps({"grader_model": None, "modes": {"grep": {"tpr": 0.9, "tnr": 0.9, "hash": "good"}}}))

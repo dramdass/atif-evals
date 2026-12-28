@@ -88,8 +88,12 @@ def _trial_provenance(verifier_fd: int) -> tuple[dict[str, str | None], str | No
     return hashes, grader
 
 
-def report_data(job_dir: Path, calibration: Path, *, n_boot: int = 1000, seed: int = 0) -> list[dict]:
-    """Structured per-agent, per-mode report with task-clustered & dual-uncertainty CIs."""
+def report_data(job_dir: Path, calibration: Path, *, n_boot: int = 1000, seed: int = 0,
+                unscored: list[str] | None = None) -> list[dict]:
+    """Structured per-agent, per-mode report with task-clustered & dual-uncertainty CIs.
+
+    Trials without a reward.json can't be counted. Their names are appended to `unscored`."""
+    unscored = [] if unscored is None else unscored
     cal = atif.loads_strict_json(atif.read_regular_bytes(calibration))
     if not isinstance(cal, dict) or not isinstance(cal.get("modes"), dict):
         raise ValueError("calibration.json must contain a modes object")
@@ -108,12 +112,14 @@ def report_data(job_dir: Path, calibration: Path, *, n_boot: int = 1000, seed: i
                 try:
                     verifier_fd = atif.open_dir_nofollow("verifier", dir_fd=trial_fd)
                 except atif.AtifError:
+                    unscored.append(trial_name)
                     continue
                 try:
                     try:
                         raw_reward = atif.read_regular_bytes(Path("reward.json"), dir_fd=verifier_fd)
                     except atif.AtifError as exc:
                         if isinstance(exc.__cause__, FileNotFoundError):
+                            unscored.append(trial_name)
                             continue
                         raise
                     reward_doc = atif.loads_strict_json(raw_reward)
@@ -183,7 +189,8 @@ def report_data(job_dir: Path, calibration: Path, *, n_boot: int = 1000, seed: i
 
 
 def report(job_dir: Path, calibration: Path) -> str:
-    rows = report_data(job_dir, calibration)
+    unscored: list[str] = []
+    rows = report_data(job_dir, calibration, unscored=unscored)
     lines = [f"{'agent':<32} {'mode':<32} {'n':>4} {'observed':>9} {'obs 95% CI':>13} {'corrected':>9} {'corr 95% CI':>13}"]
     for r in rows:
         lo, hi = r["observed_ci"]
@@ -193,4 +200,7 @@ def report(job_dir: Path, calibration: Path) -> str:
             f"{r['agent']:<32} {r['mode']:<32} {r['n']:>4} {r['observed']:>9.3f} "
             f"{f'{lo:.2f}-{hi:.2f}':>13} {corr_s:>9} {cci_s:>13}"
         )
+    if unscored:
+        lines.append(f"{len(unscored)} trials have no reward.json and are not in these rates: "
+                     + ", ".join(unscored[:5]) + (", ..." if len(unscored) > 5 else ""))
     return "\n".join(lines)

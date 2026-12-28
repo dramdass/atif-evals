@@ -1,8 +1,10 @@
 import json
 
+import pytest
+
 from inspect_ai import eval as inspect_eval
 
-from atif_evals import breakdown, runtime
+from atif_evals import breakdown, runtime, stats
 from atif_evals.cli import main
 
 CHECK = '''
@@ -63,8 +65,9 @@ def test_breakdown_given_failure(tmp_path):
 
 def test_ci_resamples_tasks_not_runs(tmp_path):
     log, _ = scored(tmp_path)
-    # agent b has one run per task, both 0: every resample is 0
-    assert row(breakdown.breakdown(log), "b", "said-done")["ci"] == (0.0, 0.0)
+    # agent b has one run per task, both 0: every resample is 0, so the interval is Wilson's for 2 tasks
+    r = row(breakdown.breakdown(log), "b", "said-done")
+    assert r["tasks"] == 2 and r["ci"] == pytest.approx(stats.wilson_ci(0, 2))
 
 
 def test_breakdown_corrects_only_when_calibration_matches(tmp_path):

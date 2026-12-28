@@ -78,7 +78,7 @@ When verifier rewards are present, `audit` and `breakdown --reliability` report 
 Additional closed-loop diagnostics run locally without calling a model:
 
 ```bash
-uv run atif-evals breakdown logs/<log>.eval --coverage --lift      # unexplained failure share + causal lift
+uv run atif-evals breakdown logs/<log>.eval --coverage --lift      # unexplained failure share + conditional lift
 uv run atif-evals suggest logs/<log>.eval --unexplained            # queue verifier failures with zero modes firing
 uv run atif-evals calibrate logs/dev.eval --split dev --power      # delta-method label-budget plan
 uv run atif-evals distill logs/judge.eval logs/code.eval           # verify code checks before retiring an LLM judge
@@ -95,8 +95,9 @@ never ran". atif-evals runs judges as Inspect scorers and measures their
 agreement with your labels before trusting their rates, following Hamel Husain
 and Shreya Shankar's [evals skills](https://github.com/ai-evals-course/evals-skills).
 `atif-evals review` serves a labeling app, and `atif-evals suggest` queues a
-judge's verdicts there for quick yes/no answers using task-diverse or adaptive
-sampling (`--strategy task-diverse|adaptive|balanced`). `atif-evals calibrate`
+judge's verdicts there for quick yes/no answers. Label a `--strategy random`
+sample for calibration. The other strategies pick runs by the judge's verdict,
+which finds errors sooner but biases the measured rates. `atif-evals calibrate`
 reports each judge's true positive and true negative rates with Wilson
 intervals, Youden's J, Cohen's kappa, and Matthews correlation coefficient, and
 corrects observed rates with confidence intervals that propagate

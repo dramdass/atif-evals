@@ -34,8 +34,8 @@ def _grader(log) -> str | None:
     return getattr(g, "model", None) if g is not None else None
 
 
-def _record_hash(hashes: dict[str, str | None], mode: str, sc) -> None:
-    raw = (sc.metadata or {}).get("hash")
+def _record_hash(hashes: dict[str, str | None], mode: str, sc, key: str = "hash") -> None:
+    raw = (sc.metadata or {}).get(key)
     digest = raw if isinstance(raw, str) and raw else None
     if mode in hashes:
         if hashes[mode] != digest:
@@ -109,13 +109,17 @@ def corrected(observed: float, tpr: float | None, tnr: float | None) -> float | 
 
 def calibrate(log_path, base: Path, split: str) -> dict[str, ModeRates]:
     log = atif.read_local_eval_log(log_path)
+    if split == "test" and log.status != "success":
+        raise ValueError(f"{log_path}: eval status is {log.status!r}, not 'success'; calibration.json left unchanged")
     r = _rates_from_log(log, split)
     if split == "test" and not any(v.tp + v.fn + v.tn + v.fp for v in r.values()):
         raise ValueError(f"{log_path} has no labeled test samples; calibration.json left unchanged")
     if split == "test":
         hashes: dict[str, str | None] = {}
+        descriptions: dict[str, str | None] = {}
         for _, _, name, sc in _scores_from_log(log):
             _record_hash(hashes, name, sc)
+            _record_hash(descriptions, name, sc, "description_hash")
         bad_modes = sorted(m for m in r if not hashes.get(m))
         if bad_modes:
             raise ValueError(
@@ -142,6 +146,7 @@ def calibrate(log_path, base: Path, split: str) -> dict[str, ModeRates]:
                             "n_pos_tasks": v.n_pos_tasks,
                             "n_neg_tasks": v.n_neg_tasks,
                             "hash": hashes.get(m),
+                            **({"description_hash": descriptions[m]} if descriptions.get(m) else {}),
                         }
                         for m, v in sorted(r.items())
                     },
@@ -159,6 +164,7 @@ def unlabeled_rates(log_path, calibration: Path, *, n_boot: int = 1000, seed: in
     cal = atif.loads_strict_json(atif.read_regular_bytes(calibration))
     flags_by_task: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     hashes: dict[str, str | None] = {}
+    descriptions: dict[str, str | None] = {}
     grader = None
     for log, sample, name, sc in _scores(log_path):
         grader = _grader(log)
@@ -166,12 +172,13 @@ def unlabeled_rates(log_path, calibration: Path, *, n_boot: int = 1000, seed: in
         task = str(s_md.get("task_id") or getattr(sample, "id", ""))
         flags_by_task[name][task].append(1 if sc.value == 1 else 0)
         _record_hash(hashes, name, sc)
+        _record_hash(descriptions, name, sc, "description_hash")
     out = {}
     for m, by_task in sorted(flags_by_task.items()):
         n = sum(len(v) for v in by_task.values())
         obs = sum(sum(v) for v in by_task.values()) / n
         obs_ci = stats.clustered_bootstrap_ci(by_task, n_boot=n_boot, seed=seed)
-        c, note = calibration_for(cal, m, hashes.get(m), grader)
+        c, note = calibration_for(cal, m, hashes.get(m), grader, descriptions.get(m))
         corr = None
         corr_ci = None
         dual = False
@@ -217,7 +224,8 @@ def _validate_target_hw(target_half_width: object) -> float:
     return val
 
 
-def calibration_for(cal: dict, mode: str, digest: str | None, grader: str | None) -> tuple[dict | None, str]:
+def calibration_for(cal: dict, mode: str, digest: str | None, grader: str | None,
+                    description: str | None = None) -> tuple[dict | None, str]:
     """The calibration entry for a mode if it applies to this run, else None and why not."""
     modes = cal.get("modes") if isinstance(cal, dict) else None
     c = modes.get(mode) if isinstance(modes, dict) else None
@@ -225,6 +233,9 @@ def calibration_for(cal: dict, mode: str, digest: str | None, grader: str | None
         return None, "not calibrated"
     if not isinstance(digest, str) or not digest or c.get("hash") != digest:
         return None, "check or prompt hash differs from calibration.json"
+    # Logs and calibrations written before this field existed can't be compared on it.
+    if description and c.get("description_hash") and c["description_hash"] != description:
+        return None, "mode description differs from the calibrated one"
     if cal.get("grader_model") != grader:
         return None, f"grader {grader} differs from calibrated {cal.get('grader_model')}"
     tpr = c.get("tpr")

@@ -161,7 +161,9 @@ over the mode's name and description and the trajectory rendered as text, with
 long observations cut to their head and tail by a fixed rule. Calibration
 measures the scorer with that cut in place. The judge runs as Inspect's
 [`grader` model role](https://inspect.aisi.org.uk/models.html). The trajectory
-goes to that model's provider, so judge only traces you may send there.
+goes to that model's provider, so judge only traces you may send there. The
+trajectory's text is untrusted: an agent can write text that addresses the
+judge or imitates the step markers, so audit surprising verdicts by hand.
 
 `atif-evals calibrate <log> --split dev|test` compares an Inspect eval log
 with the labels and reports each scorer's true positive and true negative
@@ -178,6 +180,13 @@ task-clustered evaluation variance and finite calibration-set TPR/TNR variance
 calibration share for shrinking that interval. It omits the corrected rate when
 the model or a hash differs from `calibration.json`, and for a scorer no better
 than chance, where TPR + TNR is at most 1.
+
+The correction assumes the labeled runs are a random sample within each class.
+Labels from `suggest --strategy random` meet that. The `task-diverse`,
+`adaptive` and `balanced` strategies oversample flagged runs, which raises the
+measured TPR and lowers the TNR. The TPR and TNR intervals also treat labels as
+independent, so they are too narrow when many labels come from few tasks.
+Compare `n_pos` with `n_pos_tasks` in `calibration.json`.
 
 `atif-evals audit <dir>` runs eight built-in deterministic trajectory checks
 (completion, post-edit verification, test or verifier tampering, hidden or

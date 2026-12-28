@@ -4,11 +4,16 @@
 as pending suggestions; the review app's /api/label turns each yes or no into labels that
 `calibrate` reads like any others.
 
-Supports three selection strategies:
+Supports four selection strategies:
 - ``task-diverse`` (default): half flagged / half unflagged, maximizing unique task coverage first.
 - ``adaptive``: uses Lee et al. (2026) optimal calibration allocation when ``calibration.json`` is
   supplied and prioritizes verifier-vs-scorer discordant runs alongside task diversity.
 - ``balanced``: uniform random half flagged / half unflagged without task-diversity prioritization.
+- ``random``: uniform random runs, whatever the verdict.
+
+The first three choose runs by the scorer's own verdict. That finds errors with few labels, but
+TPR and TNR measured on such labels are biased: oversampling flagged runs raises TPR and lowers
+TNR. Use ``random`` for labels that `calibrate` will read.
 """
 from __future__ import annotations
 
@@ -22,7 +27,7 @@ from . import atif, labels, runtime, stats
 from .review.security import loads_strict_json, open_private_dir, write_private_json
 
 QUOTE_CHARS = 1200
-STRATEGIES = ("task-diverse", "adaptive", "balanced")
+STRATEGIES = ("task-diverse", "adaptive", "balanced", "random")
 
 
 def _samples(log):
@@ -207,8 +212,10 @@ def suggest(
             scored = [s for s in samples if mode in (s.scores or {})]
             flagged = [s for s in scored if s.scores[mode].value == 1]
             clean = [s for s in scored if s.scores[mode].value != 1]
-            k = _flagged_quota(mode, n, len(flagged), len(scored), strategy, cal)
-            if strategy == "balanced":
+            k = 0 if strategy == "random" else _flagged_quota(mode, n, len(flagged), len(scored), strategy, cal)
+            if strategy == "random":
+                pick = rng.sample(scored, min(n, len(scored)))
+            elif strategy == "balanced":
                 pick = rng.sample(flagged, k) + rng.sample(clean, min(n - k, len(clean)))
                 if len(pick) < n:
                     rest = [x for x in scored if x not in pick]

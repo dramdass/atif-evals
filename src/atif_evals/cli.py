@@ -539,9 +539,12 @@ def _reward(sub):
         import json
 
         try:
+            log = atif.read_local_eval_log(a.log)
+            # inspect eval exits 0 when a scorer crashes, and a missing score must not read as a pass.
+            atif.require_complete_log(log, a.log)
             rewards: dict[str, int] = {}
-            for s in atif.read_local_eval_log(a.log).samples or []:
-                for name, sc in (s.scores or {}).items():
+            for s in log.samples:
+                for name, sc in s.scores.items():
                     rewards[name] = max(rewards.get(name, 0), 1 if sc.value == 1 else 0)
             rewards["any_failure"] = max(rewards.values(), default=0)
             print(json.dumps(rewards, sort_keys=True, allow_nan=False))
@@ -584,7 +587,11 @@ def _report(sub):
         from .report import report, report_data
         try:
             if a.as_json:
-                print(json.dumps(report_data(a.job_dir, a.calibration), indent=2, sort_keys=True, allow_nan=False))
+                unscored: list[str] = []
+                rows = report_data(a.job_dir, a.calibration, unscored=unscored)
+                print(json.dumps(rows, indent=2, sort_keys=True, allow_nan=False))
+                if unscored:
+                    print(f"{len(unscored)} trials have no reward.json and are not in these rates", file=sys.stderr)
                 return 0
             print(report(a.job_dir, a.calibration))
             return 0
@@ -606,7 +613,7 @@ def _suggest(sub):
     p.add_argument("--eval-dir", type=Path, default=None, help="benchmark directory for resolving relative trajectory paths")
     p.add_argument("-n", type=int, default=20, help="runs per mode (or max unexplained runs)")
     p.add_argument("--strategy", choices=STRATEGIES, default="task-diverse",
-                   help="sampling strategy: task-diverse (default), adaptive (Lee et al.), or balanced")
+                   help="sampling strategy: task-diverse (default), adaptive (Lee et al.), balanced, or random (use for calibration labels)")
     p.add_argument("--calibration", type=Path, default=None,
                    help="optional calibration.json for adaptive allocation")
 
@@ -626,6 +633,9 @@ def _suggest(sub):
             print(e, file=sys.stderr)
             return 1
         print(f"{len(out)} runs to label; open the review app's Quick label tab")
+        if a.strategy != "random":
+            print("These runs were chosen by the scorer's verdict, so TPR and TNR measured on them are biased. "
+                  "Use --strategy random for labels that calibrate will read.", file=sys.stderr)
         return 0
     p.set_defaults(run=run)
 

@@ -117,6 +117,19 @@ def read_regular_bytes(path: Path | str, limit: int = MAX_BYTES, *, dir_fd: int 
     return data
 
 
+def require_complete_log(log, src) -> None:
+    """Refuse a log whose run failed or that has unscored samples."""
+    if log.status != "success":
+        raise AtifError(f"{src}: eval status is {log.status!r}, not 'success'")
+    samples = log.samples or []
+    if not samples:
+        raise AtifError(f"{src}: eval log has no samples")
+    names = set().union(*(s.scores or {} for s in samples))
+    bad = [str(s.id) for s in samples if s.error or not s.scores or set(s.scores) != names]
+    if bad:
+        raise AtifError(f"{src}: {len(bad)} of {len(samples)} samples have errors or missing scores")
+
+
 def read_local_eval_log(
     path: Path | str,
     *,

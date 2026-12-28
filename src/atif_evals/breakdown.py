@@ -43,6 +43,7 @@ def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outc
     grader = _grader(log)
     flags: dict[tuple[str, str], dict[str, list[int]]] = defaultdict(lambda: defaultdict(list))
     hashes: dict[str, str | None] = {}
+    descriptions: dict[str, str | None] = {}
     for s in log.samples or []:
         md = s.metadata or {}
         reward = _finite_reward(md.get("reward"))
@@ -57,6 +58,7 @@ def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outc
                 continue
             flags[(group, mode)][task].append(1 if sc.value == 1 else 0)
             _record_hash(hashes, mode, sc)
+            _record_hash(descriptions, mode, sc, "description_hash")
         if outcome == "all" and failed is not None:
             flags[(group, OUTCOME_MODE)][task].append(int(failed))
     rows = []
@@ -65,7 +67,7 @@ def breakdown(log_path, calibration: Path | None = None, by: str = "agent", outc
         rate = sum(sum(v) for v in by_task.values()) / n
         corr, corr_ci, dual, note = None, None, False, ""
         if cal is not None and mode != OUTCOME_MODE:
-            c, note = calibration_for(cal, mode, hashes.get(mode), grader)
+            c, note = calibration_for(cal, mode, hashes.get(mode), grader, descriptions.get(mode))
             if c is not None:
                 corr = corrected(rate, c.get("tpr"), c.get("tnr"))
                 rg = stats.rogan_gladen_ci(
@@ -155,6 +157,7 @@ def format_reliability(by_group: dict[str, dict]) -> str:
             f"always/flaky/fail={c['always_pass']}/{c['flaky']}/{c['always_fail']}  "
             + "  ".join(parts)
         )
+        lines.extend(f"    warning: {w}" for w in rel.get("warnings", []))
     return "\n".join(lines)
 
 

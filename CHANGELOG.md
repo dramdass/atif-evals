@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `reward` and `calibrate --split test` refuse logs whose eval failed, and `reward` refuses missing scores. A crashed scorer used to read as a pass.
+- Judge verdict lines that name both PASS and FAIL, or don't open with the verdict, are asked again instead of guessed.
+- Calibration records a hash of the mode description and stops applying when it changes.
+- Add `suggest --strategy random` for calibration labels, and warn that the other strategies bias TPR and TNR.
+- Bootstrap intervals no longer have zero width when every task has the same rate.
+- `compare` warns when scorer versions or judge models differ, `distill` prints label counts, `report` names trials without a `reward.json`, and `breakdown --reliability` prints its warnings.
+- `audit` works on Harbor job directories again.
+- `convert` exits 1 when it writes nothing, and reports bad input without a traceback. Converters keep records that contain U+0085, U+2028 or U+2029, and replace lone surrogates with U+FFFD.
+- The review app records a quick "no" over an earlier note, undo restores the earlier label, and saves from two tabs are merged.
+- Capture recipes add `atif/.gitignore`, so git ignores captured transcripts by default.
+
 ## 0.2.0
 
 - Relicensed to Apache License 2.0.

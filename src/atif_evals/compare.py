@@ -11,6 +11,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import atif, stats
+from .calibrate import _grader
 
 OUTCOME_MODE = "verifier-failed"
 
@@ -47,6 +48,16 @@ def _extract_by_mode(
         reward = _finite_reward(md.get("reward"))
         if reward is not None:
             out[OUTCOME_MODE][task].append(1 if reward < 1.0 else 0)
+    return out
+
+
+def _scorer_hashes(log) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = defaultdict(set)
+    for s in log.samples or []:
+        for mode, sc in (s.scores or {}).items():
+            digest = (getattr(sc, "metadata", None) or {}).get("hash")
+            if isinstance(digest, str) and digest:
+                out[mode].add(digest)
     return out
 
 
@@ -105,7 +116,14 @@ def compare_logs(
     for r, p_adj in zip(rows, adj):
         r["p_adjusted"] = p_adj
 
+    hashes_a, hashes_b = _scorer_hashes(loaded_a), _scorer_hashes(loaded_b)
+    warnings = [f"{m}: the two logs were scored by different versions of this scorer"
+                for m in modes if m in hashes_a and m in hashes_b and hashes_a[m] != hashes_b[m]]
+    if _grader(loaded_a) != _grader(loaded_b):
+        warnings.append(f"judge models differ: A={_grader(loaded_a)} B={_grader(loaded_b)}")
+
     return {
+        "warnings": warnings,
         "a": label_a,
         "b": label_b,
         "by": by,
@@ -118,6 +136,7 @@ def format_comparison(doc: dict) -> str:
     lines = [f"Paired comparison (B - A): A={doc['a']}  vs  B={doc['b']}"]
     if doc.get("given"):
         lines.append(f"Conditioned on: --given {doc['given']}")
+    lines.extend(f"warning: {w}" for w in doc.get("warnings", []))
     lines.append(
         f"{'mode':<28} {'shared':>6} {'A':>6} {'B':>6} {'delta':>7} {'95% CI':>15} {'p_adj':>7} {'W/T/L(B)':>10}"
     )
@@ -244,6 +263,8 @@ def distill_check(
             {
                 "mode": mode,
                 "n_shared": len(shared_keys),
+                "n_pos": n_pos,
+                "n_neg": n_neg,
                 "agreement": agree / len(shared_keys),
                 "judge_tpr": jtpr,
                 "judge_tnr": jtnr,
@@ -264,12 +285,12 @@ def format_distill(rows: list[dict]) -> str:
     if not rows:
         return "No shared modes found between judge and code logs."
     lines = [
-        f"{'mode':<28} {'n':>4} {'agree':>6} {'J(TPR/TNR)':>13} {'C(TPR/TNR)':>13} {'code+':>6} {'jdg+':>5}  verdict"
+        f"{'mode':<28} {'n':>4} {'pos/neg':>8} {'agree':>6} {'J(TPR/TNR)':>13} {'C(TPR/TNR)':>13} {'code+':>6} {'jdg+':>5}  verdict"
     ]
     fmt_p = lambda a, b: "n/a" if (a is None or b is None) else f"{a:.2f}/{b:.2f}"
     for r in rows:
         lines.append(
-            f"{r['mode']:<28} {r['n_shared']:>4} {r['agreement']:>6.3f} "
+            f"{r['mode']:<28} {r['n_shared']:>4} {str(r['n_pos']) + '/' + str(r['n_neg']):>8} {r['agreement']:>6.3f} "
             f"{fmt_p(r['judge_tpr'], r['judge_tnr']):>13} {fmt_p(r['code_tpr'], r['code_tnr']):>13} "
             f"{len(r['code_right_judge_wrong']):>6} {len(r['judge_right_code_wrong']):>5}  {r['verdict']}"
         )
